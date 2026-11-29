@@ -171,6 +171,115 @@ Check for more details on SQLLineage `MetaData`_.
 .. _MetaData: https://sqllineage.readthedocs.io/en/latest/gear_up/metadata.html
 
 
+OpenLineage Export
+==================
+
+The lineage result can be exported as an `OpenLineage`_ RunEvent in JSON. The event conforms to the OpenLineage
+spec 2-0-2 JSON schema, so it can be fed to backends that accept OpenLineage events, like `Marquez`_ or Google
+Cloud Dataplex. How each backend displays it, especially column-level lineage, may vary.
+
+Suppose this sql is stored in a file called daily_sales.sql
+
+.. code-block:: sql
+
+    INSERT INTO analytics.daily_sales
+    SELECT o.order_date, sum(o.amount) AS total_amount
+    FROM sales.orders o
+    GROUP BY o.order_date;
+
+.. code-block:: bash
+
+    $ sqllineage -f daily_sales.sql --openlineage --ol-namespace postgres://db.example.com:5432
+    {
+      "eventType": "COMPLETE",
+      "eventTime": "2026-11-28T05:32:08.113982+00:00",
+      "producer": "https://github.com/reata/sqllineage/tree/v1.5.9",
+      "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent",
+      "run": {
+        "runId": "8c97e658-e552-4db5-961c-45a140916f43",
+        "facets": {}
+      },
+      "job": {
+        "namespace": "postgres://db.example.com:5432",
+        "name": "daily_sales",
+        "facets": {
+          "sql": {
+            "_producer": "https://github.com/reata/sqllineage/tree/v1.5.9",
+            "_schemaURL": "https://openlineage.io/spec/facets/1-1-0/SQLJobFacet.json#/$defs/SQLJobFacet",
+            "query": "INSERT INTO analytics.daily_sales\nSELECT o.order_date, sum(o.amount) AS total_amount\nFROM sales.orders o\nGROUP BY o.order_date;\n",
+            "dialect": "ansi"
+          }
+        }
+      },
+      "inputs": [
+        {
+          "namespace": "postgres://db.example.com:5432",
+          "name": "sales.orders",
+          "facets": {}
+        }
+      ],
+      "outputs": [
+        {
+          "namespace": "postgres://db.example.com:5432",
+          "name": "analytics.daily_sales",
+          "facets": {
+            "columnLineage": {
+              "_producer": "https://github.com/reata/sqllineage/tree/v1.5.9",
+              "_schemaURL": "https://openlineage.io/spec/facets/1-2-0/ColumnLineageDatasetFacet.json#/$defs/ColumnLineageDatasetFacet",
+              "fields": {
+                "order_date": {
+                  "inputFields": [
+                    {
+                      "namespace": "postgres://db.example.com:5432",
+                      "name": "sales.orders",
+                      "field": "order_date"
+                    }
+                  ]
+                },
+                "total_amount": {
+                  "inputFields": [
+                    {
+                      "namespace": "postgres://db.example.com:5432",
+                      "name": "sales.orders",
+                      "field": "amount"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+
+A few things to note:
+
+1. Source tables become the inputs, and target tables become the outputs. Intermediate tables in multi-statement SQL
+   are left out, while column lineage is traced through them end to end.
+2. Column-level lineage, where available, goes into the ``columnLineage`` facet of each output dataset. Without
+   metadata, an unresolved wildcard is exported as a field named ``*``, and a column whose source table can't be
+   determined is left out. Provide metadata as described above to resolve both.
+3. Datasets are named ``schema.table``, or just ``table`` when the schema is unknown. Set ``SQLLINEAGE_DEFAULT_SCHEMA``
+   to qualify unqualified tables. Paths with a URI scheme carry their own namespace, like namespace ``s3://bucket`` and
+   name ``path/to/file`` for ``s3://bucket/path/to/file``.
+4. ``--ol-namespace`` defaults to ``default``. ``--ol-job`` defaults to the SQL file name without extension, or
+   ``sqllineage`` for SQL from the command line.
+5. The full SQL text is included in the ``sql`` job facet, including any literal values in it. Review the SQL before
+   sending the event outside your organization if it may contain sensitive values.
+6. SQLLineage only builds the event. To send it, POST the JSON to your backend's lineage endpoint, or use the
+   `OpenLineage Python client`_.
+
+The same event is available in Python via :meth:`sqllineage.runner.LineageRunner.to_openlineage`, which also lets you
+set the run ID, event type, event time and a job namespace that differs from the dataset namespace. Since SQLLineage
+analyzes SQL statically rather than observing an actual run, the event defaults to type ``COMPLETE`` with a random run
+ID. If you want to report an actual run's lifecycle, pass the same ``run_id`` with ``event_type="START"`` and then a
+terminal event type.
+
+.. _OpenLineage: https://openlineage.io
+.. _Marquez: https://marquezproject.ai
+.. _OpenLineage Python client: https://openlineage.io/docs/client/python
+
+
 Lineage Visualization
 =====================
 

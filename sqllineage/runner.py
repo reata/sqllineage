@@ -2,6 +2,7 @@ import logging
 import warnings
 from collections import OrderedDict
 from collections.abc import Callable
+from datetime import datetime
 from functools import wraps
 from typing import Any, assert_never
 
@@ -13,7 +14,7 @@ from sqllineage.core.models import Column, Path, Table
 from sqllineage.core.parser.sqlfluff.analyzer import SqlFluffLineageAnalyzer
 from sqllineage.core.parser.sqlparse.analyzer import SqlParseLineageAnalyzer
 from sqllineage.drawing import draw_lineage_graph
-from sqllineage.io import to_cytoscape
+from sqllineage.io import to_cytoscape, to_openlineage
 from sqllineage.utils.constant import LineageLevel
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,52 @@ Target Tables:
                 return to_cytoscape(self._sql_holder.table_lineage_graph)
             case _:  # pragma: no cover
                 assert_never(level)
+
+    @lazy_method
+    def to_openlineage(
+        self,
+        namespace: str,
+        job_name: str,
+        run_id: str | None = None,
+        event_type: str = "COMPLETE",
+        *,
+        job_namespace: str | None = None,
+        event_time: datetime | None = None,
+    ) -> dict[str, Any]:
+        """
+        to export the lineage as an `OpenLineage <https://openlineage.io>`_ RunEvent,
+        a plain dict that can be serialized with :func:`json.dumps`. The event conforms
+        to the OpenLineage spec 2-0-2 JSON schema. Compatibility with specific backends
+        has not been validated.
+
+        Source tables become the event's inputs and target tables its outputs.
+        Column-level lineage, where available, is attached to each output dataset as
+        a ``columnLineage`` facet, and the SQL is attached to the job as a ``sql``
+        facet.
+
+        :param namespace: namespace of the datasets, usually identifying the data
+            source, like ``postgres://host:5432`` or ``bigquery``. Paths with a URI
+            scheme, like ``s3://bucket/key``, use their own namespace instead.
+        :param job_name: name of the job
+        :param run_id: UUID of the run, a random one is generated if not given
+        :param event_type: one of START, RUNNING, COMPLETE, ABORT, FAIL, OTHER
+        :param job_namespace: namespace of the job, defaults to ``namespace``
+        :param event_time: time of the event, defaults to now. A naive datetime is
+            treated as UTC.
+        """
+        return to_openlineage(
+            self.source_tables,
+            self.target_tables,
+            self.get_column_lineage(),
+            self._sql,
+            namespace,
+            job_name,
+            run_id,
+            event_type,
+            job_namespace=job_namespace,
+            dialect=None if self._dialect == SQLPARSE_DIALECT else self._dialect,
+            event_time=event_time,
+        )
 
     def draw(self) -> None:
         """
