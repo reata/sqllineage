@@ -503,25 +503,17 @@ def extract_unpivot_columns(segment: BaseSegment) -> dict[str, list[str]]:
             )
         ):
             continue
-        # the segment holding "value_column FOR name_column IN (...)"
+        # the segment holding "value_column FOR name_column IN (...)", which every
+        # dialect's UNPIVOT grammar requires
         spec = next(
-            (
-                seg
-                for seg in operator.recursive_crawl_all()
-                if any(
-                    s.type == "keyword" and s.raw_upper == "FOR" for s in seg.segments
-                )
-            ),
-            None,
+            seg
+            for seg in operator.recursive_crawl_all()
+            if any(s.type == "keyword" and s.raw_upper == "FOR" for s in seg.segments)
         )
-        if spec is None:
-            continue
         children = [seg for seg in spec.segments if not is_negligible(seg)]
         keywords = [
             seg.raw_upper if seg.type == "keyword" else None for seg in children
         ]
-        if "IN" not in keywords or keywords.index("IN") + 1 >= len(children):
-            continue
         idx_for, idx_in = keywords.index("FOR"), keywords.index("IN")
         value_columns = [
             name for seg in children[:idx_for] for name in _list_column_names(seg)
