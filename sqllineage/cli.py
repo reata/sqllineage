@@ -44,6 +44,16 @@ def main(args=None) -> None:
     )
     parser.add_argument("-f", metavar="<filename>", help="SQL from files")
     parser.add_argument(
+        "--encoding",
+        help=(
+            "the encoding used to read the file given by -f, e.g. utf-8 or "
+            "utf-8-sig (default: the platform's preferred encoding)"
+        ),
+        type=str,
+        default=None,
+        metavar="<encoding>",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         help="increase output verbosity, show statement level lineage result",

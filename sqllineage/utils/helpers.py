@@ -29,8 +29,9 @@ def escape_identifier_name(name: str):
 def extract_sql_from_args(args: Namespace) -> str:
     sql = ""
     if getattr(args, "f", None):
+        encoding = getattr(args, "encoding", None)
         try:
-            with open(args.f) as f:
+            with open(args.f, encoding=encoding) as f:
                 sql = f.read()
         except IsADirectoryError:
             logger.exception("%s is a directory", args.f)
@@ -41,6 +42,17 @@ def extract_sql_from_args(args: Namespace) -> str:
         except PermissionError:
             # On Windows, open a directory as file throws PermissionError
             logger.exception("Permission denied when reading file '%s'", args.f)
+            exit(1)
+        except LookupError:
+            logger.error("Unknown encoding: %s", encoding)
+            exit(1)
+        except UnicodeDecodeError as e:
+            logger.error(
+                "Failed to decode file '%s': %s. Use --encoding to specify the "
+                "encoding of the file, e.g. --encoding utf-8",
+                args.f,
+                e,
+            )
             exit(1)
     elif getattr(args, "e", None):
         sql = args.e
