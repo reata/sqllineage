@@ -49,3 +49,10 @@ def test_file_permission_error(_):
     with pytest.raises(SystemExit) as e:
         main(["-f", __file__])
     assert e.value.code == 1
+
+
+@pytest.mark.parametrize("port", ["-1", "65536", "abc"])
+def test_invalid_port(port):
+    with pytest.raises(SystemExit) as e:
+        main(["-g", "-p", port])
+    assert e.value.code == 2
