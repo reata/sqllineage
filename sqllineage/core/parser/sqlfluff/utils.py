@@ -481,30 +481,24 @@ def _extract_table_operator_alias(segment: BaseSegment) -> str | None:
     return alias
 
 
-def extract_unpivot_columns(segment: BaseSegment) -> dict[str, list[str]]:
+def extract_table_operator_columns(segment: BaseSegment) -> dict[str, list[str]]:
     """
-    For a from_expression_element segment, find the columns created by the UNPIVOT
-    operators applied to its dataset, each with the dataset columns it comes from:
-        FROM tab UNPIVOT (col1 FOR col2 IN (col3, col4)) AS alias
-    col1 holds the values of col3 and col4, and col2 their names, so both come from col3
-    and col4. With multiple value columns, they are matched by position:
-        FROM tab UNPIVOT ((col1, col2) FOR col3 IN ((col4, col5), (col6, col7)))
-    col1 <- col4, col6 and col2 <- col5, col7, while col3 <- col4, col5, col6, col7.
-    Return an empty dict when no UNPIVOT is applied.
+    For a from_expression_element segment, find the columns created by the PIVOT and
+    UNPIVOT operators applied to its dataset, each with the dataset columns it comes
+    from. See _extract_pivot_columns and _extract_unpivot_columns for each operator.
+    Return an empty dict when no PIVOT or UNPIVOT is applied.
     """
     columns: dict[str, list[str]] = {}
     for operator in _list_table_operators(segment):
-        if not (
-            operator.type in ["from_unpivot_expression", "unpivot_clause"]
-            or (
-                operator.type == "from_pivot_expression"
-                and (keyword := operator.get_child("keyword")) is not None
-                and keyword.raw_upper == "UNPIVOT"
-            )
-        ):
+        if operator.type not in [
+            "from_pivot_expression",
+            "from_unpivot_expression",
+            "pivot_clause",
+            "unpivot_clause",
+        ]:
             continue
-        # the segment holding "value_column FOR name_column IN (...)", which every
-        # dialect's UNPIVOT grammar requires
+        # the segment holding "... FOR column IN (...)", which every dialect's PIVOT
+        # and UNPIVOT grammar requires
         spec = next(
             seg
             for seg in operator.recursive_crawl_all()
@@ -515,29 +509,113 @@ def extract_unpivot_columns(segment: BaseSegment) -> dict[str, list[str]]:
             seg.raw_upper if seg.type == "keyword" else None for seg in children
         ]
         idx_for, idx_in = keywords.index("FOR"), keywords.index("IN")
-        value_columns = [
-            name for seg in children[:idx_for] for name in _list_column_names(seg)
-        ]
-        name_columns = [
+        for_columns = [
             name
             for seg in children[idx_for + 1 : idx_in]
             for name in _list_column_names(seg)
         ]
-        in_list = [
-            names
-            for seg in children[idx_in + 1].segments
-            if seg.type != "alias_expression" and (names := _list_column_names(seg))
-        ]
-        created = {
-            column: [names[i] for names in in_list if i < len(names)]
-            for i, column in enumerate(value_columns)
-        } | {column: [n for names in in_list for n in names] for column in name_columns}
-        # a column created by a previous UNPIVOT in turn comes from its own sources
+        if operator.type in ["from_unpivot_expression", "unpivot_clause"] or (
+            (keyword := operator.get_child("keyword")) is not None
+            and keyword.raw_upper == "UNPIVOT"
+        ):
+            created = _extract_unpivot_columns(
+                children[:idx_for], for_columns, children[idx_in + 1]
+            )
+        else:
+            created = _extract_pivot_columns(
+                children[:idx_for], for_columns, children[idx_in + 1]
+            )
+        # a column created by a previous operator in turn comes from its own sources
         columns |= {
             column: [s for src in sources for s in columns.get(src, [src])]
             for column, sources in created.items()
         }
     return columns
+
+
+def _extract_unpivot_columns(
+    value_segments: list[BaseSegment],
+    name_columns: list[str],
+    in_list: BaseSegment,
+) -> dict[str, list[str]]:
+    """
+        UNPIVOT (col1 FOR col2 IN (col3, col4))
+    col1 holds the values of col3 and col4, and col2 their names, so both come from col3
+    and col4. With multiple value columns, they are matched by position:
+        UNPIVOT ((col1, col2) FOR col3 IN ((col4, col5), (col6, col7)))
+    col1 <- col4, col6 and col2 <- col5, col7, while col3 <- col4, col5, col6, col7.
+    """
+    value_columns = [name for seg in value_segments for name in _list_column_names(seg)]
+    in_columns = [
+        names
+        for seg in in_list.segments
+        if seg.type != "alias_expression" and (names := _list_column_names(seg))
+    ]
+    return {
+        column: [names[i] for names in in_columns if i < len(names)]
+        for i, column in enumerate(value_columns)
+    } | {column: [n for names in in_columns for n in names] for column in name_columns}
+
+
+def _extract_pivot_columns(
+    aggregate_segments: list[BaseSegment],
+    pivot_columns: list[str],
+    in_list: BaseSegment,
+) -> dict[str, list[str]]:
+    """
+        PIVOT (sum(col1) FOR col2 IN ('a' AS col3, 'b'))
+    Each value in the IN list creates a column holding the aggregate of the rows whose
+    col2 equals the value, like sum(CASE WHEN col2 = 'a' THEN col1 END) AS col3. So
+    col3 and the column created for 'b' come from col1 and col2. A created column is
+    named after the alias of the value, or else the value itself. An aggregate alias
+    is joined with the value name: sum(col1) AS s creates column s_col3 in bigquery,
+    and col3_s in other dialects, which use col3 alone for a single aggregate.
+    """
+    # (alias, source columns) of each aggregate
+    aggregates: list[tuple[str | None, list[str]]] = []
+    for seg in aggregate_segments:
+        if seg.type == "alias_expression":
+            alias = escape_identifier_name(extract_identifier(seg))
+            aggregates[-1] = (alias, aggregates[-1][1])
+        elif seg.type != "comma":
+            sources = [
+                escape_identifier_name(cqt.column)
+                for cqt in extract_source_columns(seg)
+            ]
+            aggregates.append((None, sources))
+    # names of the column created by each value
+    values: list[list[str]] = []
+    for seg in list_child_segments(in_list, check_bracketed=False):
+        if seg.type == "alias_expression":
+            values[-1] = [escape_identifier_name(extract_identifier(seg))]
+        elif seg.type not in ["comma", "start_bracket", "end_bracket"]:
+            values.append(_list_pivot_value_names(seg))
+    columns: dict[str, list[str]] = {}
+    for alias, sources in aggregates:
+        for names in values:
+            created = list(names) if alias is None or len(aggregates) == 1 else []
+            if alias is not None:
+                created += [f"{alias}_{name}" for name in names]
+                created += [f"{name}_{alias}" for name in names]
+            for column in created:
+                columns[column] = list(
+                    dict.fromkeys(columns.get(column, []) + sources + pivot_columns)
+                )
+    return columns
+
+
+def _list_pivot_value_names(segment: BaseSegment) -> list[str]:
+    """
+    the names of the column created by a value in a PIVOT IN list: a for 'a' or tsql
+    [a], matched case-insensitively
+    """
+    if segment.type == "expression":
+        children = [seg for seg in segment.segments if not is_negligible(seg)]
+        return _list_pivot_value_names(children[0]) if len(children) == 1 else []
+    elif segment.is_type("literal", "identifier", "pivot_column_reference"):
+        name = escape_identifier_name(segment.raw)
+        return list(dict.fromkeys([name, name.lower()]))
+    return []
 
 
 def _list_table_operators(segment: BaseSegment) -> list[BaseSegment]:
@@ -578,7 +656,7 @@ def _list_column_names(segment: BaseSegment) -> list[str]:
     the column names in an UNPIVOT column list: col1, or (col1, col2) for multiple
     columns
     """
-    if segment.type == "bracketed":
+    if segment.type in ["bracketed", "pivot_for_clause"]:
         return [name for seg in segment.segments for name in _list_column_names(seg)]
     elif segment.type in ["column_reference", "pivot_column_reference"]:
         return [escape_identifier_name(extract_identifier(segment))]
