@@ -1,6 +1,4 @@
 import contextlib
-import os
-import tempfile
 
 import pytest
 
@@ -326,26 +324,28 @@ def test_table_selfloop_classified_as_source_and_target(graph_operator):
         assert Table("tab1") not in lr.intermediate_tables
 
 
-def test_respect_sqlfluff_configuration_file():
+def test_respect_sqlfluff_configuration_file(tmp_path):
     sqlfluff_config = """[sqlfluff:templater:jinja:context]
 num_things=456
 tbl_name=my_table"""
-    with tempfile.TemporaryDirectory() as tmpdirname, contextlib.chdir(tmpdirname):
-        with open(".sqlfluff", "w") as f:
-            f.write(sqlfluff_config)
+    # sqlfluff looks up .sqlfluff from the working directory upwards, so stay in
+    # the per-test temp directory the fixture manages
+    with contextlib.chdir(tmp_path):
+        (tmp_path / ".sqlfluff").write_text(sqlfluff_config, encoding="utf-8")
         sql = "SELECT {{ num_things }} FROM {{ tbl_name }} WHERE id > 10 LIMIT 5"
         assert_table_lineage_equal(sql, {"my_table"}, test_sqlparse=False)
 
 
-def test_respect_nested_sqlfluff_configuration_file():
+def test_respect_nested_sqlfluff_configuration_file(tmp_path):
     sqlfluff_config = """[sqlfluff:templater:jinja:context]
 num_things=456
 tbl_name=my_table"""
-    with tempfile.TemporaryDirectory() as tmpdirname, contextlib.chdir(tmpdirname):
-        nested_dir = os.path.join(tmpdirname, "nested_dir")
-        os.mkdir(nested_dir)
-        with open(os.path.join(nested_dir, ".sqlfluff"), "w") as f:
-            f.write(sqlfluff_config)
-        with open(os.path.join(nested_dir, "nested.sql"), "w") as f:
-            f.write("SELECT {{ num_things }} FROM {{ tbl_name }} WHERE id > 10 LIMIT 5")
-        main(["-f", nested_dir + "/nested.sql"])
+    nested_dir = tmp_path / "nested_dir"
+    nested_dir.mkdir()
+    with contextlib.chdir(tmp_path):
+        (nested_dir / ".sqlfluff").write_text(sqlfluff_config, encoding="utf-8")
+        (nested_dir / "nested.sql").write_text(
+            "SELECT {{ num_things }} FROM {{ tbl_name }} WHERE id > 10 LIMIT 5",
+            encoding="utf-8",
+        )
+        main(["-f", str(nested_dir / "nested.sql")])
