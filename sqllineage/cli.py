@@ -1,6 +1,8 @@
 import argparse
+import json
 import logging
 import logging.config
+import os
 import warnings
 
 from sqllineage import (
@@ -105,6 +107,27 @@ def main(args=None) -> None:
         help="sqlalchemy url to provide metadata for lineage analysis",
         type=str,
     )
+    parser.add_argument(
+        "--openlineage",
+        help="print the lineage as an OpenLineage RunEvent in JSON",
+        action="store_true",
+    )
+    parser.add_argument(
+        "--ol-namespace",
+        help="the OpenLineage namespace of the job and datasets, default to 'default'",
+        type=str,
+        default="default",
+        metavar="<namespace>",
+    )
+    parser.add_argument(
+        "--ol-job",
+        help=(
+            "the OpenLineage job name, default to the SQL file name without "
+            "extension, or 'sqllineage' for SQL from command line"
+        ),
+        type=str,
+        metavar="<job_name>",
+    )
     args = parser.parse_args(args)
     metadata_provider = (
         SQLAlchemyMetaDataProvider(args.sqlalchemy_url)
@@ -131,6 +154,12 @@ def main(args=None) -> None:
         )
         if args.graph_visualization:
             runner.draw()
+        elif args.openlineage:
+            job_name = args.ol_job or (
+                os.path.splitext(os.path.basename(args.f))[0] if args.f else MAIN_NAME
+            )
+            event = runner.to_openlineage(args.ol_namespace, job_name)
+            print(json.dumps(event, indent=2))
         elif args.level == LineageLevel.COLUMN:
             runner.print_column_lineage()
         else:
