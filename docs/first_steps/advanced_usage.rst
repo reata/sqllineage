@@ -198,39 +198,33 @@ Column-Level Lineage:
 OpenLineage Export
 ==================
 
-Lineage result can be exported as an `OpenLineage`_ RunEvent, including table-level inputs/outputs, the SQL job facet
-and the ``columnLineage`` dataset facet. The event is a plain JSON-serializable dict, no extra dependency is required.
-
-.. code-block:: bash
-
-    sqllineage -e "insert into db1.tgt select id, name as full_name from db2.src" --openlineage \
-        --job-namespace etl --job-name daily_job --dataset-namespace postgres://db.example.com:5432
-
-``--run-id`` (UUID) and ``--event-time`` (ISO-8601) are optional; a random run ID and the current UTC time are used
-when not provided. When ``--openlineage`` is set, only the JSON event is printed.
-
-The same is available in Python:
+Lineage result can be exported as `OpenLineage`_ RunEvents, including table-level inputs/outputs, the SQL job facet
+and the ``columnLineage`` dataset facet. A START and a COMPLETE event sharing the same ``runId`` are returned, as a
+full OpenLineage run cycle. Events are plain JSON-serializable dicts, no extra dependency is required.
 
 .. code-block:: python
 
     >>> import json
     >>> from sqllineage.runner import LineageRunner
     >>> runner = LineageRunner("insert into db1.tgt select id, name as full_name from db2.src")
-    >>> event = runner.to_openlineage(
+    >>> start, complete = runner.to_openlineage(
     ...     job_namespace="etl",
     ...     job_name="daily_job",
     ...     dataset_namespace="postgres://db.example.com:5432",
-    ...     run_id="0190e5c4-6a8d-7c3e-9f7a-1b2c3d4e5f60",  # optional
-    ...     event_time="2024-01-01T00:00:00+00:00",  # optional
+    ...     run_id="0190e5c4-6a8d-7c3e-9f7a-1b2c3d4e5f60",  # optional, random UUID by default
     ... )
-    >>> [d["name"] for d in event["inputs"]], [d["name"] for d in event["outputs"]]
+    >>> start["eventType"], complete["eventType"]
+    ('START', 'COMPLETE')
+    >>> [d["name"] for d in complete["inputs"]], [d["name"] for d in complete["outputs"]]
     (['db2.src'], ['db1.tgt'])
-    >>> event["outputs"][0]["facets"]["columnLineage"]["fields"]["full_name"]
+    >>> complete["outputs"][0]["facets"]["columnLineage"]["fields"]["full_name"]
     {'inputFields': [{'namespace': 'postgres://db.example.com:5432', 'name': 'db2.src', 'field': 'name'}]}
-    >>> print(json.dumps(event, indent=2))
 
-Dataset names follow sqllineage's ``schema.table`` naming (unqualified tables use ``<default>`` as schema unless
-``DEFAULT_SCHEMA`` is configured). Columns that cannot be resolved to a single source table, as well as unexpanded
-wildcards (``*``), are left out of the ``columnLineage`` facet.
+Dataset naming is a best-effort mapping, see :func:`sqllineage.io.to_openlineage` for the tradeoffs:
+
+- dataset name is sqllineage's ``schema.table`` (unqualified tables use ``<default>`` as schema unless
+  ``DEFAULT_SCHEMA`` is configured). The database part of OpenLineage's naming convention is not known from SQL.
+- one ``dataset_namespace`` is used for every dataset, including paths, which keep their full URI as name.
+- unexpanded wildcards (``*``) and columns not resolved to a single table are left out of the ``columnLineage`` facet.
 
 .. _OpenLineage: https://openlineage.io

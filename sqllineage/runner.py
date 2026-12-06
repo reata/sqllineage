@@ -14,7 +14,7 @@ from sqllineage.core.models import Column, Path, Table
 from sqllineage.core.parser.sqlfluff.analyzer import SqlFluffLineageAnalyzer
 from sqllineage.core.parser.sqlparse.analyzer import SqlParseLineageAnalyzer
 from sqllineage.drawing import draw_lineage_graph
-from sqllineage.io import to_cytoscape
+from sqllineage.io import to_cytoscape, to_openlineage
 from sqllineage.utils.constant import LineageLevel
 
 logger = logging.getLogger(__name__)
@@ -133,28 +133,21 @@ Target Tables:
         job_name: str,
         dataset_namespace: str,
         run_id: str | None = None,
-        event_time: str | datetime | None = None,
-    ) -> dict[str, Any]:
+        event_time: datetime | None = None,
+    ) -> list[dict[str, Any]]:
         """
-        to convert the table and column lineage into an OpenLineage RunEvent.
-
-        :param job_namespace: OpenLineage namespace of the job
-        :param job_name: OpenLineage name of the job
-        :param dataset_namespace: OpenLineage namespace used for every input/output dataset
-        :param run_id: run id as UUID string, a random UUID will be generated if not supplied
-        :param event_time: ISO-8601 string or datetime, current UTC time if not supplied
-        :return: a JSON-serializable dictionary of OpenLineage RunEvent
+        to convert the lineage into OpenLineage START and COMPLETE RunEvents.
+        See :func:`sqllineage.io.to_openlineage` for parameters and naming tradeoffs.
         """
-        from sqllineage.openlineage import OpenLineageConverter
-
-        return OpenLineageConverter(
-            self,
+        return to_openlineage(
+            self._sql_holder,
+            self._sql,
             job_namespace=job_namespace,
             job_name=job_name,
             dataset_namespace=dataset_namespace,
             run_id=run_id,
             event_time=event_time,
-        ).to_dict()
+        )
 
     def draw(self) -> None:
         """

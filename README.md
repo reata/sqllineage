@@ -217,16 +217,14 @@ A webserver will be started, showing DAG representation of the lineage result in
 <img src="https://raw.githubusercontent.com/reata/sqllineage/master/docs/_static/column.jpg" alt="Column-Level Lineage">
 
 
+
 ### OpenLineage Export
-Export the lineage result (tables plus column lineage) as an [OpenLineage](https://openlineage.io) RunEvent in JSON:
-```
-sqllineage -f foo.sql --openlineage --job-namespace etl --job-name daily_job --dataset-namespace postgres://host:5432
-```
-`--run-id` and `--event-time` are optional. You can also do this in Python:
+Export the lineage result (tables plus column lineage) as [OpenLineage](https://openlineage.io) RunEvents in Python.
+A START and a COMPLETE event sharing the same runId are returned:
 ```python
 from sqllineage.runner import LineageRunner
 
-event = LineageRunner(sql).to_openlineage(
+start, complete = LineageRunner(sql).to_openlineage(
     job_namespace="etl", job_name="daily_job", dataset_namespace="postgres://host:5432"
 )
 ```
