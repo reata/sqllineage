@@ -1,9 +1,9 @@
-from typing import Any
+from typing import Any, Self, assert_never
 
 import rustworkx as rx
 
 from sqllineage.core.graph_operator import GraphOperator
-from sqllineage.utils.constant import EdgeDirection
+from sqllineage.utils.constant import EdgeDirection, EdgeType
 from sqllineage.utils.entities import EdgeTuple
 
 
@@ -11,13 +11,14 @@ class RustworkXGraphOperator(GraphOperator):
     """
     rustworkx based implementation of GraphOperator
 
-    node added to rustworkx graph can only be accessed by index, and it doesn't distinguish nodes vs nodes attributes.
-    For the implementation, each vertex T is represented as a dict with at least one key "vertex" to hold the actual
-    vertex object, e.g., {vertex: T, prop1: val1, ...}, and we will maintain a mapping from vertex T to its node index
-    in the graph
+    node added to rustworkx graph can only be accessed by index, and it doesn't
+    distinguish nodes vs nodes attributes. For the implementation, each vertex T is
+    represented as a dict with at least one key "vertex" to hold the actual vertex
+    object, e.g., {vertex: T, prop1: val1, ...}, and we will maintain a mapping from
+    vertex T to its node index in the graph
 
-    edge added to rustworkx does not have the concept of label, so we will store label as part of edge data,
-    e.g., {label: str, prop1: val1, ...}
+    edge added to rustworkx does not have the concept of label, so we will store label
+    as part of edge data, e.g., {label: str, prop1: val1, ...}
     """
 
     def __init__(self, graph: rx.PyDiGraph[Any, Any] | None = None) -> None:
@@ -93,7 +94,7 @@ class RustworkXGraphOperator(GraphOperator):
         self.graph.remove_nodes_from(indices_to_remove)
 
     def add_edge_if_not_exist(
-        self, src_vertex: Any, tgt_vertex: Any, label: str, **props
+        self, src_vertex: Any, tgt_vertex: Any, label: EdgeType, **props
     ) -> None:
         if src_vertex is not None and tgt_vertex is not None:
             src_idx = self._vertex_to_index.get(src_vertex)
@@ -108,7 +109,7 @@ class RustworkXGraphOperator(GraphOperator):
             if not self.graph.has_edge(src_idx, tgt_idx):
                 self.graph.add_edge(src_idx, tgt_idx, edge_data)
 
-    def retrieve_edges_by_label(self, label: str) -> list[EdgeTuple]:
+    def retrieve_edges_by_label(self, label: EdgeType) -> list[EdgeTuple]:
         edges = []
         for src_idx, tgt_idx in self.graph.edge_list():
             edge_data = self.graph.get_edge_data(src_idx, tgt_idx)
@@ -126,17 +127,20 @@ class RustworkXGraphOperator(GraphOperator):
         return edges
 
     def retrieve_edges_by_vertex(
-        self, vertex: Any, direction: str, label: str | None = None
+        self, vertex: Any, direction: EdgeDirection, label: EdgeType | None = None
     ) -> list[EdgeTuple]:
         edges: list[EdgeTuple] = []
         vertex_idx = self._vertex_to_index.get(vertex, -1)
 
         # rustworkx returns in_edges and out_edges in reverse insertion order
         # we want to return in insertion order to match the behavior of NetworkX
-        if direction == EdgeDirection.IN:
-            edge_list = reversed(self.graph.in_edges(vertex_idx))
-        else:
-            edge_list = reversed(self.graph.out_edges(vertex_idx))
+        match direction:
+            case EdgeDirection.IN:
+                edge_list = reversed(self.graph.in_edges(vertex_idx))
+            case EdgeDirection.OUT:
+                edge_list = reversed(self.graph.out_edges(vertex_idx))
+            case _:  # pragma: no cover
+                assert_never(direction)
 
         # Collect edges and sort by (source_idx, target_idx) for deterministic ordering
         for src_idx, tgt_idx, edge_data in edge_list:
@@ -176,13 +180,13 @@ class RustworkXGraphOperator(GraphOperator):
         ):
             self.graph.remove_edge(src_idx, tgt_idx)
 
-    def get_sub_graph(self, *vertices: Any) -> "RustworkXGraphOperator":
+    def get_sub_graph(self, *vertices: Any) -> Self:
         indices = [
             self._vertex_to_index[vertex]
             for vertex in vertices
             if vertex in self._vertex_to_index
         ]
-        return RustworkXGraphOperator(self.graph.subgraph(indices))
+        return type(self)(self.graph.subgraph(indices))
 
     def ancestors(self, vertex: Any) -> set[Any]:
         if vertex not in self._vertex_to_index:

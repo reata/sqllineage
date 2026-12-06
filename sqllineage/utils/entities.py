@@ -1,6 +1,7 @@
 from typing import Any, NamedTuple
 
 from sqllineage.core.models import Column, SubQuery, Table
+from sqllineage.utils.constant import EdgeType
 
 
 class SubQueryTuple(NamedTuple):
@@ -16,14 +17,16 @@ class ColumnQualifierTuple(NamedTuple):
 class AnalyzerContext(NamedTuple):
     # CTE queries that can be select from in current query context
     cte: set[SubQuery] | None = None
-    # table that current top-level query is writing to, subquery in case of subquery context
+    # table that current top-level query is writing to, subquery in case of subquery
+    # context
     write: set[SubQuery | Table] | None = None
-    # columns that write table specifies, used for `INSERT INTO x (col1, col2) SELECT` syntax
+    # columns that write table specifies, used for
+    # `INSERT INTO x (col1, col2) SELECT` syntax
     write_columns: list[Column] | None = None
 
 
 class EdgeTuple(NamedTuple):
     source: Any
     target: Any
-    label: str
+    label: EdgeType
     attributes: dict[str, Any] = {}

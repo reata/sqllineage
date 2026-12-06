@@ -1,5 +1,6 @@
 import itertools
 from collections.abc import Callable
+from typing import Self
 
 from sqllineage.core.graph import get_graph_operator_class
 from sqllineage.core.graph.utils import cone_lineage_paths, list_lineage_paths_between
@@ -21,23 +22,22 @@ class ColumnLineageMixin:
         node: Column | None = None,
     ) -> set[tuple[Column, ...]]:
         """
-        :param exclude_path_ending_in_subquery:  exclude_subquery rename to exclude_path_ending_in_subquery
-               exclude column from SubQuery in the ending path
+        :param exclude_path_ending_in_subquery: exclude_subquery rename to
+            exclude_path_ending_in_subquery exclude column from SubQuery in the ending
+            path
         :param exclude_subquery_columns: exclude column from SubQuery in the path.
         :param node: restrict the result to paths that touch this column. Use
-               :meth:`find_nodes` to discover a candidate, filtering its
-               result to :class:`sqllineage.core.models.Column` instances
-               first, since ``find_nodes`` can also return
-               :class:`sqllineage.core.models.Table` and
-               :class:`sqllineage.core.models.Path` vertices that this
-               method rejects. If ``node`` is
-               itself a :class:`sqllineage.core.models.SubQuery` column and
-               ``exclude_subquery_columns`` is ``True``, the returned tuples
-               may no longer contain ``node``: it is stripped from its path
-               like any other subquery column, leaving only the collapsed
-               source-to-target endpoints that used to be connected through it.
+            :meth:`find_nodes` to discover a candidate, filtering its result to
+            :class:`sqllineage.core.models.Column` instances first, since ``find_nodes``
+            can also return :class:`sqllineage.core.models.Table` and
+            :class:`sqllineage.core.models.Path` vertices that this method rejects. If
+            ``node`` is itself a :class:`sqllineage.core.models.SubQuery` column and
+            ``exclude_subquery_columns`` is ``True``, the returned tuples may no longer
+            contain ``node``: it is stripped from its path like any other subquery
+            column, leaving only the collapsed source-to-target endpoints that used to
+            be connected through it.
 
-        return a list of column tuple :class:`sqllineage.models.Column`
+        return a list of column tuple :class:`sqllineage.core.models.Column`
         """
         if node is not None and not isinstance(node, Column):
             raise TypeError(f"node must be a Column, got {type(node).__name__}")
@@ -114,7 +114,7 @@ class SubQueryLineageHolder(ColumnLineageMixin):
     def __init__(self) -> None:
         self.go = get_graph_operator_class()()
 
-    def __or__(self, other):
+    def __or__(self, other) -> Self:
         self.go.merge(other.go)
         return self
 
@@ -133,14 +133,16 @@ class SubQueryLineageHolder(ColumnLineageMixin):
 
     def add_read(self, value) -> None:
         self._property_setter(value, NodeTag.READ)
-        # the same table can be added (in SQL: joined) multiple times with different alias
+        # the same table can be added (in SQL: joined) multiple times with different
+        # alias
         if hasattr(value, "alias"):
             self.go.add_edge_if_not_exist(value, value.alias, EdgeType.HAS_ALIAS)
 
     @property
     def write(self) -> set[SubQuery | Table]:
-        # SubQueryLineageHolder.write can return a single SubQuery or Table, or both when __or__ together.
-        # This is different from StatementLineageHolder.write, where Table is the only possibility.
+        # SubQueryLineageHolder.write can return a single SubQuery or Table, or both
+        # when __or__ together. This is different from StatementLineageHolder.write,
+        # where Table is the only possibility.
         return self._property_getter(NodeTag.WRITE)
 
     def add_write(self, value) -> None:
@@ -184,7 +186,8 @@ class SubQueryLineageHolder(ColumnLineageMixin):
             INSERT INTO tab1 (col1, col2)
             SELECT col3, col4
 
-        this method is called to make sure tab1 has column col1 and col2 instead of col3 and col4
+        this method is called to make sure tab1 has column col1 and col2 instead of col3
+        and col4
         """
         if self.write:
             tgt_tbl = list(self.write)[0]
@@ -208,16 +211,23 @@ class SubQueryLineageHolder(ColumnLineageMixin):
         alias_mapping: dict[str, Path | Table | SubQuery],
     ) -> None:
         """
-        link the source columns of the table generating function to each column of the lateral view.
+        link the source columns of the table generating function to each column of the
+        lateral view.
 
-        without column aliases, the generated columns are the ones referred to by their default name, like alias.col
+        without column aliases, the generated columns are the ones referred to by their
+        default name, like alias.col. when none is referred to either, the alias itself
+        may name the single generated column: UNNEST(col) AS alias
         """
-        columns = lateral_view.columns or self.get_table_columns(lateral_view)
+        columns = (
+            lateral_view.columns
+            or self.get_table_columns(lateral_view)
+            or lateral_view.implicit_alias_columns()
+        )
         for column in columns:
             self.go.add_edge_if_not_exist(lateral_view, column, EdgeType.HAS_COLUMN)
-        if lateral_view.generator is not None:
-            for src_col in lateral_view.generator.to_source_columns(alias_mapping):
-                for column in columns:
+        for column, generators in lateral_view.generators_for_columns(columns):
+            for generator in generators:
+                for src_col in generator.to_source_columns(alias_mapping):
                     self.add_column_lineage(src_col, column)
 
     def get_table_columns(self, table: Table | SubQuery) -> list[Column]:
@@ -242,8 +252,9 @@ class SubQueryLineageHolder(ColumnLineageMixin):
                 if column.raw_name == "*":
                     tgt_wildcard = column
                     src_wildcards = self.get_source_columns(tgt_wildcard)
-                    # Enable positional mapping only for UNION-of-* into a real table; avoid join/subquery cases.
-                    # A lateral view is in the same SELECT as the datasets it follows, never another UNION query.
+                    # Enable positional mapping only for UNION-of-* into a real table;
+                    # avoid join/subquery cases. A lateral view is in the same SELECT as
+                    # the datasets it follows, never another UNION query.
                     wildcard_in_union = (
                         isinstance(tgt_table, Table)
                         and len(self._get_ordered_columns(tgt_table)) == 1
@@ -281,9 +292,10 @@ class SubQueryLineageHolder(ColumnLineageMixin):
                                     wildcard_in_union=wildcard_in_union,
                                 )
                                 expanded.append(src_wildcard)
-                    # expand_wildcard owns the wildcard vertices, _replace_wildcard only maps the columns.
-                    # SubQuery wildcards are preserved to maintain the wildcard chain in case of partial
-                    # expansion, and the target wildcard is kept while some source wildcard isn't expanded.
+                    # expand_wildcard owns the wildcard vertices, _replace_wildcard only
+                    # maps the columns. SubQuery wildcards are preserved to maintain the
+                    # wildcard chain in case of partial expansion, and the target
+                    # wildcard is kept while some source wildcard isn't expanded.
                     if not isinstance(tgt_table, SubQuery):
                         for src_wildcard in expanded:
                             if isinstance(src_wildcard.parent, SubQuery):
@@ -297,8 +309,8 @@ class SubQueryLineageHolder(ColumnLineageMixin):
         self, table_group: list[Path | Table | SubQuery]
     ) -> dict[str, Path | Table | SubQuery]:
         """
-        A table can be referred to as alias, table name, or database_name.table_name, create the mapping here.
-        For SubQuery, it's only alias then.
+        A table can be referred to as alias, table name, or database_name.table_name,
+        create the mapping here. For SubQuery, it's only alias then.
         """
         alias_map = {
             edge.target: edge.source
@@ -382,7 +394,8 @@ class SubQueryLineageHolder(ColumnLineageMixin):
             if use_positional and idx < len(target_columns):
                 target_col = target_columns[idx]
             else:
-                # otherwise, if target column with same name exists (union scenario), reuse it; or create a new one
+                # otherwise, if target column with same name exists (union scenario),
+                # reuse it; or create a new one
                 existing_col = next(
                     (c for c in target_columns if c.raw_name == src_col.raw_name),
                     None,
@@ -394,7 +407,8 @@ class SubQueryLineageHolder(ColumnLineageMixin):
                         tgt_table, new_column, EdgeType.HAS_COLUMN
                     )
                     target_col = new_column
-                    # keep local target_columns in sync to preserve order for the same call
+                    # keep local target_columns in sync to preserve order for the same
+                    # call
                     target_columns.append(target_col)
                 else:
                     target_col = existing_col
@@ -410,18 +424,23 @@ class StatementLineageHolder(SubQueryLineageHolder, ColumnLineageMixin):
     """
     Statement Level Lineage Result.
 
-    Based on SubQueryLineageHolder, StatementLineageHolder holds extra attributes like drop and rename
+    Based on SubQueryLineageHolder, StatementLineageHolder holds extra attributes like
+    drop and rename
 
     For drop, it is a set[:class:`sqllineage.core.models.Table`].
 
-    For rename, it a set[tuple[:class:`sqllineage.core.models.Table`, :class:`sqllineage.core.models.Table`]],
-    with the first table being original table before renaming and the latter after renaming.
+    For rename, it a set[tuple[:class:`sqllineage.core.models.Table`,
+    :class:`sqllineage.core.models.Table`]], with the first table being original table
+    before renaming and the latter after renaming.
     """
 
     def __str__(self):
+        def format_attr(attr: str) -> str:
+            values = getattr(self, attr)
+            return f"table {attr}: {sorted(values, key=str) if values else '[]'}"
+
         return "\n".join(
-            f"table {attr}: {sorted(getattr(self, attr), key=lambda x: str(x)) if getattr(self, attr) else '[]'}"
-            for attr in ["read", "write", "cte", "drop", "rename"]
+            format_attr(attr) for attr in ["read", "write", "cte", "drop", "rename"]
         )
 
     def __repr__(self):
@@ -453,7 +472,7 @@ class StatementLineageHolder(SubQueryLineageHolder, ColumnLineageMixin):
         self.go.add_edge_if_not_exist(src, tgt, EdgeType.RENAME)
 
     @classmethod
-    def of(cls, holder: SubQueryLineageHolder) -> "StatementLineageHolder":
+    def of(cls, holder: SubQueryLineageHolder) -> Self:
         stmt_holder = cls()
         stmt_holder.go = holder.go
         return stmt_holder
@@ -540,7 +559,7 @@ class SQLLineageHolder(ColumnLineageMixin):
         intermediate_tables -= self.__retrieve_tag_tables(NodeTag.SELFLOOP)
         return intermediate_tables
 
-    def __retrieve_tag_tables(self, tag) -> set[Path | Table]:
+    def __retrieve_tag_tables(self, tag: NodeTag) -> set[Path | Table]:
         return {
             vertex
             for vertex in self.go.retrieve_vertices_by_props(**{tag: True})
@@ -548,10 +567,10 @@ class SQLLineageHolder(ColumnLineageMixin):
         }
 
     @classmethod
-    def of(cls, metadata_provider, *args: StatementLineageHolder) -> "SQLLineageHolder":
+    def of(cls, metadata_provider, *args: StatementLineageHolder) -> Self:
         """
-        To assemble multiple :class:`sqllineage.core.holders.StatementLineageHolder` into
-        :class:`sqllineage.core.holders.SQLLineageHolder`
+        To assemble multiple :class:`sqllineage.core.holders.StatementLineageHolder`
+        into :class:`sqllineage.core.holders.SQLLineageHolder`
         """
         ngo = get_graph_operator_class()()
         for holder in args:
@@ -596,25 +615,31 @@ class SQLLineageHolder(ColumnLineageMixin):
                     # source only table comes from SELECT statement
                     ngo.update_vertices(*read, **{NodeTag.SOURCE_ONLY: True})
                 elif len(read) == 0 and len(write) > 0:
-                    # target only table comes from case like: 1) INSERT/UPDATE constant values; 2) CREATE TABLE
+                    # target only table comes from case like:
+                    #   1) INSERT/UPDATE constant values;
+                    #   2) CREATE TABLE
                     ngo.update_vertices(*write, **{NodeTag.TARGET_ONLY: True})
                 else:
                     for source, target in itertools.product(read, write):
                         ngo.add_edge_if_not_exist(source, target, EdgeType.LINEAGE)
-        # selfloop table comes from cases like: INSERT INTO tbl (part='xx') SELECT * FROM tbl WHERE part = ''
+        # selfloop table comes from cases like:
+        # INSERT INTO tbl (part='xx') SELECT * FROM tbl WHERE part = ''
         ngo.update_vertices(
             *ngo.retrieve_selfloop_vertices(), **{NodeTag.SELFLOOP: True}
         )
-        # find all the columns that we can't assign accurately to a parent table (with multiple parent candidates)
+        # find all the columns that we can't assign accurately to a parent table
+        # (with multiple parent candidates)
         unresolved_column_lineages = [
             (e.source, e.target)
             for e in ngo.retrieve_edges_by_label(label=EdgeType.LINEAGE)
             if isinstance(e.source, Column) and len(e.source.parent_candidates) > 1
         ]
         for unresolved_col, tgt_col in unresolved_column_lineages:
-            # check if there's only one parent candidate contains the column with same name
+            # check if there's only one parent candidate contains the column with same
+            # name
             src_cols = []
-            # check if source column exists in graph (either from subquery or from table created in prev statement)
+            # check if source column exists in graph (either from subquery or from table
+            # created in prev statement)
             for parent in unresolved_col.parent_candidates:
                 src_col_candidate = Column(unresolved_col.raw_name)
                 src_col_candidate.parent = parent
@@ -637,7 +662,8 @@ class SQLLineageHolder(ColumnLineageMixin):
                             if unresolved_col.raw_name == parent_col.raw_name:
                                 src_cols.append(parent_col)
 
-            # otherwise rule out the subqueries whose columns are all known and don't include it
+            # otherwise rule out the subqueries whose columns are all known and don't
+            # include it
             if len(src_cols) == 0:
                 parents = [
                     parent
@@ -657,18 +683,21 @@ class SQLLineageHolder(ColumnLineageMixin):
                     src_col_candidate.parent = parents[0]
                     src_cols.append(src_col_candidate)
 
-            # Multiple sources is a correct case for JOIN with USING
-            # It incorrect for JOIN with ON, but sql without specifying an alias in this case will be invalid
+            # Multiple sources is a correct case for JOIN with USING while incorrect for
+            # JOIN with ON, but sql without specifying an alias in this case will be
+            # invalid
             for src_col in src_cols:
                 ngo.add_edge_if_not_exist(src_col, tgt_col, EdgeType.LINEAGE)
             if len(src_cols) > 0:
                 # only delete unresolved column when it's resolved
                 ngo.drop_edge(unresolved_col, tgt_col)
 
-        # when unresolved column got resolved, it will be orphan node, and we can remove it
-        # convert unresolved_column_lineages to a set of cols, otherwise if an unresolved appears multiple times,
-        # calling retrieve_edges_by_vertex using a deleted node would cause inconsistent behavior for different graph
-        # operator, e.g. NetworkX 3.x would throw exception while NetworkX 2.x and Rustworkx would succeed silently
+        # when unresolved column got resolved, it will be orphan node, and we can remove
+        # it convert unresolved_column_lineages to a set of cols, otherwise if an
+        # unresolved appears multiple times, calling retrieve_edges_by_vertex using a
+        # deleted node would cause inconsistent behavior for different graph operator,
+        # e.g. NetworkX 3.x would throw exception while NetworkX 2.x and Rustworkx would
+        # succeed silently
         for unresolved_col in {col for col, _ in unresolved_column_lineages}:
             if (
                 len(ngo.retrieve_edges_by_vertex(unresolved_col, EdgeDirection.OUT))

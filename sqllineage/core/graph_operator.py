@@ -1,12 +1,14 @@
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Self
 
+from sqllineage.utils.constant import EdgeDirection, EdgeType
 from sqllineage.utils.entities import EdgeTuple
 
 
 class GraphOperator(ABC):
     """
-    Base class used to operator the graph structure that holder leverages to store lineage information
+    Base class used to operator the graph structure that holder leverages to store
+    lineage information
     """
 
     @abstractmethod
@@ -26,14 +28,16 @@ class GraphOperator(ABC):
     @abstractmethod
     def retrieve_source_vertices(self) -> list[Any]:
         """
-        source vertices are defined as vertices with no incoming edges and at least one outgoing edge
+        source vertices are defined as vertices with no incoming edges and at least one
+        outgoing edge
         """
         raise NotImplementedError
 
     @abstractmethod
     def retrieve_target_vertices(self) -> list[Any]:
         """
-        target vertices are defined as vertices with no outgoing edges and at least one incoming edge
+        target vertices are defined as vertices with no outgoing edges and at least one
+        incoming edge
         """
         raise NotImplementedError
 
@@ -57,21 +61,22 @@ class GraphOperator(ABC):
 
     @abstractmethod
     def add_edge_if_not_exist(
-        self, src_vertex: Any, tgt_vertex: Any, label: str, **props
+        self, src_vertex: Any, tgt_vertex: Any, label: EdgeType, **props
     ) -> None:
         """
-        when source and target vertices do not exist, they will be added to the graph first.
-        when edge already exists, invoking this method should not create duplicate edge.
+        when source and target vertices do not exist, they will be added to the graph
+        first. when edge already exists, invoking this method should not create
+        duplicate edge.
         """
         raise NotImplementedError
 
     @abstractmethod
-    def retrieve_edges_by_label(self, label: str) -> list[EdgeTuple]:
+    def retrieve_edges_by_label(self, label: EdgeType) -> list[EdgeTuple]:
         raise NotImplementedError
 
     @abstractmethod
     def retrieve_edges_by_vertex(
-        self, vertex: Any, direction: str, label: str | None = None
+        self, vertex: Any, direction: EdgeDirection, label: EdgeType | None = None
     ) -> list[EdgeTuple]:
         raise NotImplementedError
 
@@ -80,7 +85,7 @@ class GraphOperator(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def get_sub_graph(self, *vertices: Any) -> "GraphOperator":
+    def get_sub_graph(self, *vertices: Any) -> Self:
         raise NotImplementedError
 
     @abstractmethod

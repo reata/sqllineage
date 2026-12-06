@@ -4,7 +4,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from datetime import datetime
 from functools import wraps
-from typing import Any
+from typing import Any, assert_never
 
 from sqllineage import DEFAULT_DIALECT, SQLPARSE_DIALECT
 from sqllineage.core.holders import SQLLineageHolder
@@ -52,13 +52,16 @@ class LineageRunner:
         :param sql: a string representation of SQL statements.
         :param dialect: sql dialect
         :param metadata_provider: metadata service object providing table schema
-        :param verbose: verbose flag indicating whether statement-wise lineage result will be shown
-        :param silent_mode: boolean flag indicating whether to skip lineage analysis for unknown statement types
+        :param verbose: verbose flag indicating whether statement-wise lineage result
+            will be shown
+        :param silent_mode: boolean flag indicating whether to skip lineage analysis for
+            unknown statement types
         :param file_path: path of the SQL file.
         """
         if dialect == SQLPARSE_DIALECT:
             warnings.warn(
-                f"dialect `{SQLPARSE_DIALECT}` is deprecated, use `ansi` or dialect of your SQL instead. "
+                f"dialect `{SQLPARSE_DIALECT}` is deprecated, "
+                "use `ansi` or dialect of your SQL instead. "
                 f"`{SQLPARSE_DIALECT}` will be completely removed in v1.6.x",
                 DeprecationWarning,
                 stacklevel=2,
@@ -107,14 +110,21 @@ Target Tables:
         return combined
 
     @lazy_method
-    def to_cytoscape(self, level=LineageLevel.TABLE) -> list[dict[str, dict[str, str]]]:
+    def to_cytoscape(
+        self, level: LineageLevel = LineageLevel.TABLE
+    ) -> list[dict[str, dict[str, str]]]:
         """
         to turn the DAG into cytoscape format.
         """
-        if level == LineageLevel.COLUMN:
-            return to_cytoscape(self._sql_holder.column_lineage_graph, compound=True)
-        else:
-            return to_cytoscape(self._sql_holder.table_lineage_graph)
+        match level:
+            case LineageLevel.COLUMN:
+                return to_cytoscape(
+                    self._sql_holder.column_lineage_graph, compound=True
+                )
+            case LineageLevel.TABLE:
+                return to_cytoscape(self._sql_holder.table_lineage_graph)
+            case _:  # pragma: no cover
+                assert_never(level)
 
     @lazy_method
     def to_openlineage(
@@ -168,21 +178,21 @@ Target Tables:
     @lazy_property
     def source_tables(self) -> list[Table | Path]:
         """
-        a list of source :class:`sqllineage.models.Table`
+        a list of source :class:`sqllineage.core.models.Table`
         """
         return sorted(self._sql_holder.source_tables, key=lambda x: str(x))
 
     @lazy_property
     def target_tables(self) -> list[Table | Path]:
         """
-        a list of target :class:`sqllineage.models.Table`
+        a list of target :class:`sqllineage.core.models.Table`
         """
         return sorted(self._sql_holder.target_tables, key=lambda x: str(x))
 
     @lazy_property
     def intermediate_tables(self) -> list[Table | Path]:
         """
-        a list of intermediate :class:`sqllineage.models.Table`
+        a list of intermediate :class:`sqllineage.core.models.Table`
         """
         return sorted(self._sql_holder.intermediate_tables, key=lambda x: str(x))
 
@@ -191,10 +201,11 @@ Target Tables:
         self, predicate: Callable[[Column | Table | Path], bool]
     ) -> list[Column | Table | Path]:
         """
-        a list of :class:`sqllineage.models.Column`/:class:`sqllineage.models.Table`/
-        :class:`sqllineage.models.Path` for which ``predicate`` is true. To discover
-        a ``node`` to pass into :meth:`get_column_lineage`, filter the result to
-        :class:`sqllineage.models.Column` instances first.
+        a list of :class:`sqllineage.core.models.Column`/
+        :class:`sqllineage.core.models.Table`/:class:`sqllineage.core.models.Path`
+        for which ``predicate`` is true. To discover a ``node`` to pass into
+        :meth:`get_column_lineage`, filter the result to
+        :class:`sqllineage.core.models.Column` instances first.
         """
         return self._sql_holder.find_nodes(predicate)
 
@@ -206,18 +217,18 @@ Target Tables:
         node: Column | None = None,
     ) -> list[tuple[Column, ...]]:
         """
-        a list of column tuple :class:`sqllineage.models.Column`
+        a list of column tuple :class:`sqllineage.core.models.Column`
 
-        :param exclude_path_ending_in_subquery:  exclude_subquery rename to exclude_path_ending_in_subquery
-               exclude column from SubQuery in the ending path
+        :param exclude_path_ending_in_subquery: exclude_subquery rename to
+            exclude_path_ending_in_subquery exclude column from SubQuery in the ending
+            path
         :param exclude_subquery_columns: exclude column from SubQuery in the path.
         :param node: restrict the result to paths that touch this column. Use
-               :meth:`find_nodes` to discover a candidate, filtering its
-               result to :class:`sqllineage.models.Column` instances first,
-               since ``find_nodes`` can also return
-               :class:`sqllineage.models.Table` and
-               :class:`sqllineage.models.Path` vertices that this method
-               rejects.
+            :meth:`find_nodes` to discover a candidate, filtering its result to
+            :class:`sqllineage.core.models.Column` instances first, since
+            ``find_nodes`` can also return :class:`sqllineage.core.models.Table`
+            and :class:`sqllineage.core.models.Path` vertices that this method
+            rejects.
         """
         # sort by target column, then source column, then the full path as a
         # tiebreaker so paths sharing both endpoints get a deterministic order
@@ -255,8 +266,18 @@ Target Tables:
         self._stmt = analyzer.statements
         with self._metadata_provider.session() as session:
             stmt_holders = []
-            for stmt in self._stmt:
-                stmt_holder = analyzer.analyze(stmt, session.metadata_provider)
+            for idx, stmt in enumerate(self._stmt, start=1):
+                try:
+                    stmt_holder = analyzer.analyze(stmt, session.metadata_provider)
+                except Exception as exc:
+                    # a note shows up in tracebacks and in CLI logging, but keeps
+                    # str(exc) unchanged
+                    stmt_short = " ".join(stmt.split())[:50]
+                    exc.add_note(
+                        f"while analyzing statement #{idx} ({self._dialect} "
+                        f"dialect): {stmt_short}"
+                    )
+                    raise
                 if write := stmt_holder.write:
                     tgt_table = next(iter(write))
                     if isinstance(tgt_table, Table) and (
@@ -273,8 +294,8 @@ Target Tables:
     @staticmethod
     def supported_dialects() -> dict[str, list[str]]:
         """
-        an ordered dict (so we can make sure the default parser implementation comes first)
-        with key, value as parser_name, dialect list respectively
+        an ordered dict (so we can make sure the default parser implementation comes
+        first) with key, value as parser_name, dialect list respectively
         """
         dialects = OrderedDict(
             [

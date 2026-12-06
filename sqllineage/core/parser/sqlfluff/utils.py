@@ -11,7 +11,49 @@ first parameter of each function must be sqlfluff BaseSegment
 
 from sqlfluff.core.parser import BaseSegment
 
+from sqllineage import SQLPARSE_DIALECT
+from sqllineage.core.models import Table
 from sqllineage.utils.entities import ColumnQualifierTuple, SubQueryTuple
+from sqllineage.utils.helpers import escape_identifier_name
+
+NON_IDENTIFIER_OR_COLUMN_SEGMENT_TYPE = [
+    "partitionby_clause",
+    "orderby_clause",
+    "expression",
+    "case_expression",
+    "when_clause",
+    "else_clause",
+    "select_clause_element",
+    "cast_expression",
+    # snowflake named argument, like FLATTEN(input => tab.col1)
+    "snowflake_keyword_expression",
+    # array constructor, like ARRAY[col1, col2] or [col1, col2]
+    "typed_array_literal",
+    "array_literal",
+    # flink ARRAY[col1, col2]
+    "array_expression",
+    # struct constructor, like STRUCT(col1 AS a, col2) or STRUCT<a INT64>(col1)
+    "typed_struct_literal",
+    "struct_literal",
+    # struct/object constructor, like {'a': col1, 'b': col2}
+    "object_literal",
+    "object_literal_element",
+    # named argument, like struct_pack(a := col1) or make_interval(days => col1)
+    "named_argument",
+    # lambda, like transform(col1, x -> x + col2) in trino, duckdb and snowflake
+    "lambda_function",
+]
+
+# the first child of these is a key or argument name, not a source column
+KEY_VALUE_SEGMENT_TYPE = ["object_literal_element", "named_argument"]
+
+FUNCTION_SEGMENT_TYPE = ["function"]
+
+COLUMN_SEGMENT_TYPE = ["identifier", "column_reference"]
+
+SOURCE_COLUMN_SEGMENT_TYPE = (
+    NON_IDENTIFIER_OR_COLUMN_SEGMENT_TYPE + FUNCTION_SEGMENT_TYPE + COLUMN_SEGMENT_TYPE
+)
 
 
 def is_negligible(segment: BaseSegment) -> bool:
@@ -92,6 +134,13 @@ def find_table_identifier(segment: BaseSegment) -> BaseSegment | None:
     """
     table_identifier = None
     if segment.type in ["table_reference", "file_reference", "object_reference"]:
+        # snowflake: SELECT $1 FROM @mystage/path/,
+        # the stage_path is wrapped in table_reference
+        return segment.get_child("stage_path") or segment
+    elif segment.is_type("stage_path"):
+        # snowflake: SELECT t.$1 FROM @mystage/path/ (FILE_FORMAT => 'myformat') t
+        # the stage_path followed by an option list is a direct child of
+        # table_expression
         return segment
     else:
         for sub_segment in segment.segments:
@@ -125,7 +174,8 @@ def list_expression_from_when_clause(
     when_clause: BaseSegment, sub_type: str
 ) -> list[BaseSegment]:
     """
-    sub_type can be either WHEN or THEN, this is to extract subquery for case when (SELECT ...) then (SELECT ...)
+    sub_type can be either WHEN or THEN, this is to extract subquery for case when
+    (SELECT ...) then (SELECT ...)
     """
     segments = []
     start_flag = False
@@ -205,7 +255,7 @@ def list_subqueries(segment: BaseSegment) -> list[SubQueryTuple]:
                         if is_subquery(bracketed):
                             subquery.append(SubQueryTuple(bracketed, None))
         case "from_expression_element":
-            as_segment, target = extract_as_and_target_segment(segment)
+            target = extract_target_segment(segment)
             if is_subquery(target):
                 subquery = [
                     SubQueryTuple(
@@ -214,7 +264,7 @@ def list_subqueries(segment: BaseSegment) -> list[SubQueryTuple]:
                             if not is_set_expression(target)
                             else target
                         ),
-                        extract_identifier(as_segment) if as_segment else None,
+                        extract_from_expression_element_alias(segment),
                     )
                 ]
         case "where_clause":
@@ -240,37 +290,69 @@ def list_subqueries(segment: BaseSegment) -> list[SubQueryTuple]:
 
 def list_subquery_column_aliases(segment: BaseSegment) -> list[BaseSegment]:
     """
-    For a subquery segment, list the identifiers of the column alias list that renames its output columns:
+    For a subquery segment, list the identifiers of the column alias list that renames
+    its output columns:
         FROM (SELECT ...) AS alias (col1, col2)
         WITH alias (col1, col2) AS (SELECT ...)
     Return an empty list when no column alias list is specified.
     """
     parent = segment.get_parent()
-    # the subquery may be wrapped in extra parenthesis like: FROM ((SELECT ...)) AS alias (col1, col2)
+    # the subquery may be wrapped in extra parenthesis like:
+    # FROM ((SELECT ...)) AS alias (col1, col2)
     while parent is not None and parent[0].type in ["bracketed", "table_expression"]:
         parent = parent[0].get_parent()
-    column_alias_list = None
     if parent is not None:
         if parent[0].type == "from_expression_element":
             if alias_expression := parent[0].get_child("alias_expression"):
-                # tsql wraps the bracketed column alias list in alias_column_list
-                column_alias_list = (
-                    alias_expression.get_child("alias_column_list") or alias_expression
-                )
+                return list_alias_expression_column_aliases(alias_expression)
         elif parent[0].type == "common_table_expression":
-            column_alias_list = parent[0].get_child("cte_column_list")
-    if column_alias_list is not None:
-        if bracketed := column_alias_list.get_child("bracketed"):
-            if identifier_list := bracketed.get_child("identifier_list"):
-                return identifier_list.get_children("identifier")
+            if cte_column_list := parent[0].get_child("cte_column_list"):
+                return list_alias_expression_column_aliases(cte_column_list)
     return []
+
+
+def list_alias_expression_column_aliases(segment: BaseSegment) -> list[BaseSegment]:
+    """
+    For an alias_expression or cte_column_list segment, list the identifiers of its
+    bracketed column alias list:
+        AS alias (col1, col2)
+        WITH alias (col1, col2) AS (...)
+    Return an empty list when no column alias list is specified.
+    """
+    # tsql wraps the bracketed column alias list in alias_column_list
+    column_alias_list = segment.get_child("alias_column_list") or segment
+    if bracketed := column_alias_list.get_child("bracketed"):
+        if identifier_list := bracketed.get_child("identifier_list"):
+            return identifier_list.get_children("identifier")
+    return []
+
+
+def extract_alias_and_column_names(
+    segment: BaseSegment,
+) -> tuple[str | None, list[str]]:
+    """
+    For a from_expression_element segment, extract its alias and the names in its column
+    alias list:
+        FROM UNNEST(tab.col1) AS alias (col1, col2)
+        FROM (VALUES (1, 2)) AS alias (col1, col2)
+    Return (None, []) without alias, and an empty list when no column alias list is
+    specified.
+    """
+    if alias_expression := segment.get_child("alias_expression"):
+        column_names = [
+            str(identifier.raw)
+            for identifier in list_alias_expression_column_aliases(alias_expression)
+        ]
+        return extract_identifier(alias_expression), column_names
+    return None, []
 
 
 def list_lateral_view_clauses(segment: BaseSegment) -> list[BaseSegment]:
     """
     For a from_clause segment, list the hive/sparksql LATERAL VIEW clauses:
         FROM tab LATERAL VIEW explode(tab.col1) alias AS col2
-    hive puts lateral_view_clause under from_expression_element, while sparksql puts it under from_expression
+    hive puts lateral_view_clause under from_expression_element, while sparksql puts it
+    under from_expression
     """
     lateral_view_clauses = []
     if segment.type == "from_clause":
@@ -287,7 +369,8 @@ def list_child_segments(
     segment: BaseSegment, check_bracketed: bool = True
 ) -> list[BaseSegment]:
     """
-    Filter segments for a given segment's children, recursive goes into bracket by default
+    Filter segments for a given segment's children, recursive goes into bracket by
+    default
     """
     if segment.type == "bracketed" and check_bracketed:
         if is_set_expression(segment):
@@ -312,7 +395,8 @@ def extract_identifier(col_segment: BaseSegment) -> str:
     identifiers = list_child_segments(col_segment)
 
     # tsql assignment operator syntax: alias_name = expression
-    # starting from sqlfluff 3.4.2, the alias_expression contains the alias operator that we need to get rid of
+    # starting from sqlfluff 3.4.2, the alias_expression contains the alias operator
+    # that we need to get rid of
     if col_segment.type == "alias_expression" and col_segment.get_child(
         "alias_operator"
     ):
@@ -331,16 +415,176 @@ def extract_identifier(col_segment: BaseSegment) -> str:
     return str(col_identifier.raw)
 
 
-def extract_as_and_target_segment(
-    segment: BaseSegment,
-) -> tuple[BaseSegment | None, BaseSegment]:
-    as_segment = segment.get_child("alias_expression")
+def extract_target_segment(segment: BaseSegment) -> BaseSegment:
     sublist = list_child_segments(segment, False)
     target = sublist[0]
     if target.type == "keyword" and target.raw_upper == "LATERAL":
         target = sublist[1]
     table_expr = target if is_subquery(target) else target.segments[0]
-    return as_segment, table_expr
+    return table_expr
+
+
+def extract_from_expression_element_alias(segment: BaseSegment) -> str | None:
+    """
+    For a from_expression_element segment, extract the alias the query refers to its
+    dataset by:
+        FROM tab AS alias
+        FROM (SELECT ...) AS alias
+        FROM ((tab AS alias JOIN ...))
+        FROM tab PIVOT (sum(col1) FOR col2 IN ('a', 'b')) AS alias
+    An alias after table operators like PIVOT/UNPIVOT names their result, so it takes
+    precedence over the alias before the operators. Return None when no alias is
+    specified.
+    """
+    if alias := _extract_table_operator_alias(segment):
+        return alias
+    alias_expression = segment.get_child("alias_expression")
+    if alias_expression is None:
+        child_segments = [
+            seg for seg in list_child_segments(segment) if seg.type != "keyword"
+        ]
+        if (
+            len(child_segments) == 1
+            and child_segments[0].type == "bracketed"
+            and not is_subquery(child_segments[0])
+        ):
+            # the alias_expression may be deeply nested in the bracketed segment
+            alias_expression = next(
+                child_segments[0].recursive_crawl("alias_expression"), None
+            )
+    return extract_identifier(alias_expression) if alias_expression else None
+
+
+def _extract_table_operator_alias(segment: BaseSegment) -> str | None:
+    """
+    For a from_expression_element segment, find the alias of the table operators applied
+    to its dataset:
+        FROM tab PIVOT (sum(col1) FOR col2 IN ('a', 'b')) AS alias
+        FROM tab UNPIVOT (col1 FOR col2 IN (col3, col4)) AS alias
+        FROM tab AT (TIMESTAMP => '2024-01-01'::timestamp) AS alias
+    sqlfluff puts the operators either inside the from_expression_element, or after it
+    under from_expression.
+    tsql puts the alias inside the PIVOT/UNPIVOT operator.
+    Return None when no aliased operator is applied.
+    """
+    alias = None
+    operator_applied = False
+    for seg in _list_table_operators(segment):
+        if seg.type == "alias_expression":
+            # only an alias after the operators names their result
+            if operator_applied:
+                alias = extract_identifier(seg)
+        else:
+            operator_applied = True
+            if table_reference := seg.get_child("table_reference"):
+                alias = extract_identifier(table_reference)
+    return alias
+
+
+def extract_unpivot_columns(segment: BaseSegment) -> dict[str, list[str]]:
+    """
+    For a from_expression_element segment, find the columns created by the UNPIVOT
+    operators applied to its dataset, each with the dataset columns it comes from:
+        FROM tab UNPIVOT (col1 FOR col2 IN (col3, col4)) AS alias
+    col1 holds the values of col3 and col4, and col2 their names, so both come from col3
+    and col4. With multiple value columns, they are matched by position:
+        FROM tab UNPIVOT ((col1, col2) FOR col3 IN ((col4, col5), (col6, col7)))
+    col1 <- col4, col6 and col2 <- col5, col7, while col3 <- col4, col5, col6, col7.
+    Return an empty dict when no UNPIVOT is applied.
+    """
+    columns: dict[str, list[str]] = {}
+    for operator in _list_table_operators(segment):
+        if not (
+            operator.type in ["from_unpivot_expression", "unpivot_clause"]
+            or (
+                operator.type == "from_pivot_expression"
+                and (keyword := operator.get_child("keyword")) is not None
+                and keyword.raw_upper == "UNPIVOT"
+            )
+        ):
+            continue
+        # the segment holding "value_column FOR name_column IN (...)", which every
+        # dialect's UNPIVOT grammar requires
+        spec = next(
+            seg
+            for seg in operator.recursive_crawl_all()
+            if any(s.type == "keyword" and s.raw_upper == "FOR" for s in seg.segments)
+        )
+        children = [seg for seg in spec.segments if not is_negligible(seg)]
+        keywords = [
+            seg.raw_upper if seg.type == "keyword" else None for seg in children
+        ]
+        idx_for, idx_in = keywords.index("FOR"), keywords.index("IN")
+        value_columns = [
+            name for seg in children[:idx_for] for name in _list_column_names(seg)
+        ]
+        name_columns = [
+            name
+            for seg in children[idx_for + 1 : idx_in]
+            for name in _list_column_names(seg)
+        ]
+        in_list = [
+            names
+            for seg in children[idx_in + 1].segments
+            if seg.type != "alias_expression" and (names := _list_column_names(seg))
+        ]
+        created = {
+            column: [names[i] for names in in_list if i < len(names)]
+            for i, column in enumerate(value_columns)
+        } | {column: [n for names in in_list for n in names] for column in name_columns}
+        # a column created by a previous UNPIVOT in turn comes from its own sources
+        columns |= {
+            column: [s for src in sources for s in columns.get(src, [src])]
+            for column, sources in created.items()
+        }
+    return columns
+
+
+def _list_table_operators(segment: BaseSegment) -> list[BaseSegment]:
+    """
+    For a from_expression_element segment, list the table operators applied to its
+    dataset, and their aliases. sqlfluff puts the operators either inside the
+    from_expression_element, or after it under from_expression.
+    """
+    segments = list_child_segments(segment)[1:]
+    if (parent := segment.get_parent()) is not None:
+        parent_segment, idx = parent
+        if parent_segment.type in ["from_expression", "join_clause"]:
+            segments += [
+                seg
+                for seg in parent_segment.segments[idx + 1 :]
+                if not is_negligible(seg)
+            ]
+    operators = []
+    for seg in segments:
+        if seg.type in [
+            "from_pivot_expression",
+            "from_unpivot_expression",
+            "pivot_clause",
+            "unpivot_clause",
+            "from_at_expression",
+            "from_before_expression",
+            "changes_clause",
+            "alias_expression",
+        ]:
+            operators.append(seg)
+        else:
+            break
+    return operators
+
+
+def _list_column_names(segment: BaseSegment) -> list[str]:
+    """
+    the column names in an UNPIVOT column list: col1, or (col1, col2) for multiple
+    columns
+    """
+    if segment.type == "bracketed":
+        return [name for seg in segment.segments for name in _list_column_names(seg)]
+    elif segment.type in ["column_reference", "pivot_column_reference"]:
+        return [escape_identifier_name(extract_identifier(segment))]
+    elif segment.is_type("identifier"):
+        return [escape_identifier_name(segment.raw)]
+    return []
 
 
 def extract_column_qualifier(segment: BaseSegment) -> ColumnQualifierTuple | None:
@@ -382,8 +626,9 @@ def extract_wildcard_except_columns(wildcard_expression: BaseSegment) -> list[st
         *wildcard_except_segment_types
     )
     if not wildcard_except_segment:
-        # redshift dialect starting sqlfluff 4.4.0 parses EXCLUDE as a direct child of select_clause instead of part of
-        # the wildcard, see https://github.com/sqlfluff/sqlfluff/pull/8270 for details
+        # redshift dialect starting sqlfluff 4.4.0 parses EXCLUDE as a direct child of
+        # select_clause instead of part of the wildcard,
+        # see https://github.com/sqlfluff/sqlfluff/pull/8270 for details
         if select_clause_element_tuple := wildcard_expression.get_parent():
             if select_clause_tuple := select_clause_element_tuple[0].get_parent():
                 wildcard_except_segment = select_clause_tuple[0].get_children(
@@ -405,7 +650,8 @@ def extract_wildcard_except_columns(wildcard_expression: BaseSegment) -> list[st
 
 
 def extract_innermost_bracketed(bracketed_segment: BaseSegment) -> BaseSegment:
-    # in case of subquery in nested parenthesis like: `SELECT * FROM ((table))`, find the innermost one first
+    # in case of subquery in nested parenthesis like: `SELECT * FROM ((table))`,
+    # find the innermost one first
     while True:
         sub_bracketed_segments = [
             bs.get_child("bracketed")
@@ -420,3 +666,172 @@ def extract_innermost_bracketed(bracketed_segment: BaseSegment) -> BaseSegment:
         else:
             break
     return bracketed_segment
+
+
+def extract_source_columns(segment: BaseSegment) -> list[ColumnQualifierTuple]:
+    """
+    :param segment: segment to be processed
+    :return: list of extracted source columns
+    """
+    col_list = []
+    if segment.type in COLUMN_SEGMENT_TYPE or is_wildcard(segment):
+        if cqt := extract_column_qualifier(segment):
+            col_list = [cqt]
+    elif segment.type in FUNCTION_SEGMENT_TYPE:
+        for bracketed in segment.recursive_crawl("bracketed"):
+            # a lambda extracts the columns of its own body, see below
+            if _is_inside_lambda(bracketed, segment):
+                continue
+            # the bracketed could be in function_contents or over_clause in case of
+            # window function
+            col_list += _extract_columns_from_parenthesis(bracketed)
+    elif lambda_parts := _split_lambda(segment):
+        # the parameters of a lambda are not columns, only the rest of its body is
+        parameters, body = lambda_parts
+        col_list = [
+            cqt
+            for cqt in _extract_columns_from_segments(body)
+            if (cqt.qualifier or cqt.column).lower() not in parameters
+        ]
+    elif segment.type in NON_IDENTIFIER_OR_COLUMN_SEGMENT_TYPE:
+        sub_segments = list_child_segments(segment)
+        if segment.type in KEY_VALUE_SEGMENT_TYPE:
+            sub_segments = sub_segments[1:]
+        col_list = _extract_columns_from_segments(sub_segments)
+    return col_list
+
+
+def _extract_columns_from_segments(
+    sub_segments: list[BaseSegment],
+) -> list[ColumnQualifierTuple]:
+    col_list = []
+    for sub_segment in sub_segments:
+        if sub_segment.type == "bracketed":
+            if is_subquery(sub_segment):
+                col_list += _extract_columns_from_subquery(sub_segment)
+            else:
+                col_list += _extract_columns_from_parenthesis(sub_segment)
+        elif sub_segment.type in SOURCE_COLUMN_SEGMENT_TYPE or is_wildcard(sub_segment):
+            col_list += extract_source_columns(sub_segment)
+    return col_list
+
+
+def _split_lambda(
+    segment: BaseSegment,
+) -> tuple[set[str], list[BaseSegment]] | None:
+    """
+    For a lambda like "x -> x + col1" or "(x, y) -> x + y", return its lowercased
+    parameter names and the segments of its body. Return None for other segments.
+
+    trino, duckdb and snowflake parse a lambda as lambda_function, clickhouse as an
+    expression with a lambda arrow. sparksql, databricks and athena parse the arrow as
+    a binary operator, which is also the JSON operator of postgres, duckdb and
+    redshift ("data -> 'key'"), so it only counts as a lambda when the body uses one
+    of the parameters.
+    """
+    if segment.type not in ("lambda_function", "expression"):
+        return None
+    # the arrow is a symbol, which list_child_segments leaves out
+    sub_segments = [
+        seg
+        for seg in segment.segments
+        if not (seg.is_whitespace or seg.is_comment or seg.is_meta)
+    ]
+    if len(sub_segments) < 3:
+        return None
+    arrow = sub_segments[1]
+    if arrow.is_type("lambda_arrow", "lambda"):
+        is_binary_operator = False
+    elif arrow.is_type("binary_operator") and arrow.raw == "->":
+        is_binary_operator = True
+    else:
+        return None
+    parameters = set()
+    head = sub_segments[0]
+    for parameter in (
+        list_child_segments(head, False) if head.type == "bracketed" else [head]
+    ):
+        if parameter.is_type("parameter") or (
+            parameter.type == "column_reference" and len(parameter.segments) == 1
+        ):
+            parameters.add(parameter.raw.lower())
+        elif not parameter.is_type("comma", "start_bracket", "end_bracket"):
+            return None
+    body = sub_segments[2:]
+    if is_binary_operator and not any(
+        column_reference.segments[0].raw.lower() in parameters
+        for sub_segment in body
+        for column_reference in sub_segment.recursive_crawl("column_reference")
+    ):
+        return None
+    return parameters, body
+
+
+def _is_inside_lambda(segment: BaseSegment, function: BaseSegment) -> bool:
+    parent = segment.get_parent()
+    while parent is not None and parent[0] is not function:
+        if _split_lambda(parent[0]):
+            return True
+        parent = parent[0].get_parent()
+    return False
+
+
+def _extract_columns_from_subquery(
+    sub_segment: BaseSegment,
+) -> list[ColumnQualifierTuple]:
+    """
+    :param sub_segment: segment to be processed
+    :return: A list of source columns from a segment
+    """
+    # This is to avoid circular import
+    from sqllineage.runner import LineageRunner
+
+    src_cols = [
+        lineage[0]
+        for lineage in LineageRunner(
+            sub_segment.raw, dialect=SQLPARSE_DIALECT
+        ).get_column_lineage(exclude_path_ending_in_subquery=False)
+    ]
+    source_columns = [
+        ColumnQualifierTuple(
+            src_col.raw_name,
+            # the full table name makes the outer query resolve this exact table,
+            # not one with the same name in its own FROM clause
+            str(src_col.parent) if src_col.parent else None,
+        )
+        for src_col in src_cols
+        # columns of a subquery nested inside this one (e.g. literals) aren't
+        # visible to the outer query
+        if src_col.parent is None or isinstance(src_col.parent, Table)
+    ]
+    return source_columns
+
+
+def _extract_columns_from_parenthesis(
+    sub_segment: BaseSegment,
+) -> list[ColumnQualifierTuple]:
+    # windows function has an extra layer, get rid of it so that it can be handled as
+    # regular functions
+    if window_specification := sub_segment.get_child("window_specification"):
+        sub_segment = window_specification
+    col, _ = extract_column_and_alias(sub_segment, False)
+    return col if col else []
+
+
+def extract_column_and_alias(
+    segment: BaseSegment, check_bracketed: bool = True
+) -> tuple[list[ColumnQualifierTuple], str | None]:
+    """
+    check_bracketed is True for top-level column definition, like (col1 + col2) as col3
+    set to False for bracket in function call, like coalesce(col1, col2) as col3
+    """
+    alias = None
+    columns = []
+    sub_segments = list_child_segments(segment, check_bracketed)
+    for sub_segment in sub_segments:
+        if sub_segment.type == "alias_expression":
+            alias = extract_identifier(sub_segment)
+        elif sub_segment.type in SOURCE_COLUMN_SEGMENT_TYPE or is_wildcard(sub_segment):
+            res = extract_source_columns(sub_segment)
+            columns += res if res else []
+    return columns, alias

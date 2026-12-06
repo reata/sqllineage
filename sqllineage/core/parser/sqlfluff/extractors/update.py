@@ -4,7 +4,6 @@ from sqllineage.core.holders import SubQueryLineageHolder
 from sqllineage.core.models import Column, Table
 from sqllineage.core.parser.sqlfluff.extractors.base import BaseExtractor
 from sqllineage.core.parser.sqlfluff.utils import (
-    extract_column_qualifier,
     list_child_segments,
 )
 from sqllineage.utils.entities import AnalyzerContext
@@ -29,9 +28,9 @@ class UpdateExtractor(BaseExtractor):
 
         for segment in list_child_segments(statement):
             if segment.type == "from_expression":
-                # UPDATE with JOIN, mysql only syntax
-                # from_expression is wrapped directly under update_statement and there's no from_clause in this case
-                # we need to pass update_statement to the function
+                # UPDATE with JOIN, mysql only syntax. from_expression is wrapped
+                # directly under update_statement and there's no from_clause in this
+                # case we need to pass update_statement to the function
                 if from_join_tables := self._list_table_from_from_clause_or_join_clause(
                     statement, holder
                 ):
@@ -49,31 +48,18 @@ class UpdateExtractor(BaseExtractor):
                         # Qualified table name, definitely not an alias
                         holder.add_write(write_table)
                     else:
-                        # tsql allows table alias here, don't add as write table yet, will resolve in FROM clause
+                        # tsql allows table alias here, don't add as write table yet,
+                        # will resolve in FROM clause
                         potential_table_alias = segment.raw
                 tgt_flag = False
 
             if segment.type == "set_clause_list":
                 for set_clause in segment.get_children("set_clause"):
-                    column_references = list(
-                        set_clause.get_children("column_reference")
+                    tgt_cqt, src_cqts = self._extract_set_clause_source_columns(
+                        set_clause
                     )
-                    if len(column_references) == 1:
-                        # tsql wraps the RHS of an assignment in an `expression` segment
-                        if expression := set_clause.get_child("expression"):
-                            expr_children = list_child_segments(expression)
-                            if (
-                                len(expr_children) == 1
-                                and expr_children[0].type == "column_reference"
-                            ):
-                                column_references.append(expr_children[0])
-                    if len(column_references) == 2:
-                        tgt_cqt = extract_column_qualifier(column_references[0])
-                        src_cqt = extract_column_qualifier(column_references[1])
-                        if tgt_cqt is not None and src_cqt is not None:
-                            columns.append(
-                                Column(tgt_cqt.column, source_columns=[src_cqt])
-                            )
+                    if tgt_cqt:
+                        columns.append(Column(tgt_cqt.column, source_columns=src_cqts))
 
             if segment.type == "from_clause":
                 # UPDATE FROM, ansi syntax

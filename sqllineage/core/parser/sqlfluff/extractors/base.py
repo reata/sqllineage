@@ -8,10 +8,15 @@ from sqllineage.core.metadata_provider import MetaDataProvider
 from sqllineage.core.models import Path, SubQuery, Table
 from sqllineage.core.parser.sqlfluff.models import (
     SqlFluffColumn,
+    SqlFluffLateralView,
     SqlFluffSubQuery,
     SqlFluffTable,
 )
 from sqllineage.core.parser.sqlfluff.utils import (
+    extract_alias_and_column_names,
+    extract_column_qualifier,
+    extract_from_expression_element_alias,
+    extract_source_columns,
     find_from_expression_element,
     find_table_identifier,
     is_subquery,
@@ -21,13 +26,18 @@ from sqllineage.core.parser.sqlfluff.utils import (
     list_subquery_column_aliases,
 )
 from sqllineage.utils.constant import NodeTag
-from sqllineage.utils.entities import AnalyzerContext, SubQueryTuple
+from sqllineage.utils.entities import (
+    AnalyzerContext,
+    ColumnQualifierTuple,
+    SubQueryTuple,
+)
 from sqllineage.utils.helpers import escape_identifier_name
 
 
 class BaseExtractor:
     """
-    Abstract class implementation for extract 'SubQueryLineageHolder' from different statement types
+    Abstract class implementation for extract 'SubQueryLineageHolder' from different
+    statement types
     """
 
     SUPPORTED_STMT_TYPES: list[str] = []
@@ -45,8 +55,8 @@ class BaseExtractor:
         context: AnalyzerContext,
     ) -> SubQueryLineageHolder | None:
         """
-        Find an extractor subclass to extract lineage for a given statement. Return None if no extractor can process
-        the statement
+        Find an extractor subclass to extract lineage for a given statement. Return None
+        if no extractor can process the statement
         """
         for extractor_cls in cls.__subclasses__():
             extractor = extractor_cls(dialect, metadata_provider)
@@ -77,9 +87,10 @@ class BaseExtractor:
     def list_subquery(segment: BaseSegment) -> list[SubQuery]:
         """
         The parse_subquery function takes a segment as an argument.
+
         :param segment: segment to determine if it is a subquery
-        :return: A list of `SqlFluffSubQuery` objects, otherwise, if the segment is not matching any of the expected
-        types it returns an empty list.
+        :return: A list of `SqlFluffSubQuery` objects, otherwise, if the segment is not
+            matching any of the expected types it returns an empty list.
         """
         result: list[SubQuery] = []
         identifiers = segment.get_children("from_expression")
@@ -96,7 +107,8 @@ class BaseExtractor:
         if segment.type in ["select_clause", "from_clause", "where_clause"]:
             result = BaseExtractor._parse_subquery(list_subqueries(segment))
         elif is_subquery(segment):
-            # Parenthesis for SubQuery without alias, this is valid syntax for certain SQL dialect
+            # Parenthesis for SubQuery without alias, this is valid syntax for certain
+            # SQL dialect
             result = [SqlFluffSubQuery.of(segment, None)]
         return result
 
@@ -104,7 +116,8 @@ class BaseExtractor:
         self, segment: BaseSegment, holder: SubQueryLineageHolder
     ) -> list[Table | SubQuery | Path]:
         """
-        Extract table from from_clause or join_clause, join_clause is a child node of from_clause.
+        Extract table from from_clause or join_clause, join_clause is a child node of
+        from_clause.
         """
         tables = []
         if segment.type in ["from_clause", "join_clause", "update_statement"]:
@@ -133,8 +146,8 @@ class BaseExtractor:
         self, segment: BaseSegment, holder: SubQueryLineageHolder
     ) -> list[Table | SubQuery | Path]:
         """
-        Append tables and subqueries identified in the 'from_expression_element' type segment to the table and
-        holder extra subqueries sets
+        Append tables and subqueries identified in the 'from_expression_element' type
+        segment to the table and holder extra subqueries sets
         """
         tables: list[Table | SubQuery | Path] = []
         all_segments = [
@@ -142,13 +155,24 @@ class BaseExtractor:
         ]
         if table_expression := segment.get_child("table_expression"):
             if table_expression.get_child("function"):
-                # for UNNEST or generator function, no dataset involved
+                # for UNNEST or generator function, no dataset involved.
+                # when aliased, like UNNEST(tab.col1) AS alias (col2), the function
+                # is read like a lateral view, whose columns are generated from the
+                # datasets before it: alias.col2 <- tab.col1
+                if segment.get_child("alias_expression"):
+                    tables.append(SqlFluffLateralView.of(segment))
                 return tables
         first_segment = all_segments[0]
         if first_segment.type == "bracketed":
             if table_expression := first_segment.get_child("table_expression"):
                 if table_expression.get_child("values_clause"):
-                    # (VALUES ...) AS alias, no dataset involved
+                    # (VALUES ...) AS alias, no dataset involved. With column aliases,
+                    # like CROSS APPLY (VALUES (tab.col1)) AS alias (col2), the VALUES
+                    # list is read like a lateral view, whose columns are generated by
+                    # the expressions at the same position
+                    _, column_names = extract_alias_and_column_names(segment)
+                    if column_names:
+                        tables.append(SqlFluffLateralView.of(segment))
                     return tables
         subqueries = list_subqueries(segment)
         if subqueries:
@@ -160,22 +184,7 @@ class BaseExtractor:
             table_identifier = find_table_identifier(segment)
             if table_identifier:
                 subquery_flag = False
-                alias_expression = None
-                if len(all_segments) > 1 and all_segments[1].type == "alias_expression":
-                    alias_expression = all_segments[1]
-                elif len(all_segments) == 1 and all_segments[0].type == "bracketed":
-                    # the alias_expression may be deeply nested in the bracketed segment
-                    alias_expression = next(
-                        all_segments[0].recursive_crawl("alias_expression"), None
-                    )
-                alias = None
-                if alias_expression is not None:
-                    all_segments = list_child_segments(alias_expression)
-                    alias = str(
-                        all_segments[1].raw
-                        if len(all_segments) > 1
-                        else all_segments[0].raw
-                    )
+                alias = extract_from_expression_element_alias(segment)
                 if "." not in table_identifier.raw:
                     cte_dict = {s.alias: s for s in holder.cte}
                     cte = cte_dict.get(escape_identifier_name(table_identifier.raw))
@@ -189,11 +198,13 @@ class BaseExtractor:
                         )
                         subquery_flag = True
                 if subquery_flag is False:
-                    if table_identifier.type == "file_reference":
+                    if table_identifier.is_type("file_reference", "stage_path"):
+                        # the last raw segment is the path: `/path` in csv.`/path`,
+                        # or @mystage/path/ itself
                         tables.append(
                             Path(
                                 escape_identifier_name(
-                                    table_identifier.segments[-1].raw
+                                    table_identifier.raw_segments[-1].raw
                                 )
                             )
                         )
@@ -261,9 +272,30 @@ class BaseExtractor:
                     ],
                 ),
             )
-            # remove WRITE tag from subquery so that the combined holder won't have multiple WRITE dataset
+            # remove WRITE tag from subquery so that the combined holder won't have
+            # multiple WRITE dataset
             subquery_holder.go.update_vertices(sq, **{NodeTag.WRITE: False})
             holder |= subquery_holder
+
+    @staticmethod
+    def _extract_set_clause_source_columns(
+        set_clause: BaseSegment,
+    ) -> tuple[ColumnQualifierTuple | None, list[ColumnQualifierTuple]]:
+        """
+        Extract the target column and its source columns from a SET clause.
+
+        The right-hand side can be a column, or an expression like col + 1 or
+        coalesce(col1, col2).
+        """
+        tgt_segment, *src_segments = list_child_segments(set_clause)
+        src_cqts = [
+            cqt
+            for src_segment in src_segments
+            # sqlfluff parses the DEFAULT keyword as a column_reference
+            if src_segment.raw_upper != "DEFAULT"
+            for cqt in extract_source_columns(src_segment)
+        ]
+        return extract_column_qualifier(tgt_segment), src_cqts
 
     @staticmethod
     def _init_holder(context: AnalyzerContext) -> SubQueryLineageHolder:
