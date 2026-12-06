@@ -2,6 +2,7 @@ import logging
 import warnings
 from collections import OrderedDict
 from collections.abc import Callable
+from datetime import datetime
 from functools import wraps
 from typing import Any, assert_never
 
@@ -13,7 +14,7 @@ from sqllineage.core.models import Column, Path, Table
 from sqllineage.core.parser.sqlfluff.analyzer import SqlFluffLineageAnalyzer
 from sqllineage.core.parser.sqlparse.analyzer import SqlParseLineageAnalyzer
 from sqllineage.drawing import draw_lineage_graph
-from sqllineage.io import to_cytoscape
+from sqllineage.io import to_cytoscape, to_openlineage
 from sqllineage.utils.constant import LineageLevel
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,29 @@ Target Tables:
                 return to_cytoscape(self._sql_holder.table_lineage_graph)
             case _:  # pragma: no cover
                 assert_never(level)
+
+    @lazy_method
+    def to_openlineage(
+        self,
+        job_namespace: str,
+        job_name: str,
+        dataset_namespace: str,
+        run_id: str | None = None,
+        event_time: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        to convert the lineage into OpenLineage START and COMPLETE RunEvents.
+        See :func:`sqllineage.io.to_openlineage` for parameters and naming tradeoffs.
+        """
+        return to_openlineage(
+            self._sql_holder,
+            self._sql,
+            job_namespace=job_namespace,
+            job_name=job_name,
+            dataset_namespace=dataset_namespace,
+            run_id=run_id,
+            event_time=event_time,
+        )
 
     def draw(self) -> None:
         """
