@@ -25,6 +25,13 @@ from sqllineage.utils.helpers import extract_file_path_from_args, extract_sql_fr
 logger = logging.getLogger(__name__)
 
 
+def _port_number(value: str) -> int:
+    port = int(value)
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"{value} is not in range 0..65535")
+    return port
+
+
 def main(args=None) -> None:
     """
     The command line interface entry point.
@@ -74,9 +81,9 @@ def main(args=None) -> None:
         "-p",
         "--port",
         help="the port visualization webserver will be listening on",
-        type=int,
+        type=_port_number,
         default=DEFAULT_PORT,
-        metavar="<port_number>{0..65536}",
+        metavar="<port_number>{0..65535}",
     )
     parser.add_argument(
         "-d",
