@@ -24,6 +24,7 @@ class CreateInsertExtractor(BaseExtractor):
         "create_table_statement",
         "create_table_as_statement",
         "create_view_statement",
+        "create_materialized_view_statement",
         "insert_statement",
         "insert_overwrite_directory_hive_fmt_statement",
     ]
