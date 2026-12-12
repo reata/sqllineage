@@ -193,3 +193,38 @@ Column-Level Lineage:
 
 .. image:: ../_static/column.jpg
    :alt: Column lineage visualization
+
+
+OpenLineage Export
+==================
+
+Lineage result can be exported as `OpenLineage`_ RunEvents, including table-level inputs/outputs, the SQL job facet
+and the ``columnLineage`` dataset facet. A START and a COMPLETE event sharing the same ``runId`` are returned, as a
+full OpenLineage run cycle. Events are plain JSON-serializable dicts, no extra dependency is required.
+
+.. code-block:: python
+
+    >>> import json
+    >>> from sqllineage.runner import LineageRunner
+    >>> runner = LineageRunner("insert into db1.tgt select id, name as full_name from db2.src")
+    >>> start, complete = runner.to_openlineage(
+    ...     job_namespace="etl",
+    ...     job_name="daily_job",
+    ...     dataset_namespace="postgres://db.example.com:5432",
+    ...     run_id="0190e5c4-6a8d-7c3e-9f7a-1b2c3d4e5f60",  # optional, random UUID by default
+    ... )
+    >>> start["eventType"], complete["eventType"]
+    ('START', 'COMPLETE')
+    >>> [d["name"] for d in complete["inputs"]], [d["name"] for d in complete["outputs"]]
+    (['db2.src'], ['db1.tgt'])
+    >>> complete["outputs"][0]["facets"]["columnLineage"]["fields"]["full_name"]
+    {'inputFields': [{'namespace': 'postgres://db.example.com:5432', 'name': 'db2.src', 'field': 'name'}]}
+
+Dataset naming is a best-effort mapping, see :func:`sqllineage.io.to_openlineage` for the tradeoffs:
+
+- dataset name is sqllineage's ``schema.table`` (unqualified tables use ``<default>`` as schema unless
+  ``DEFAULT_SCHEMA`` is configured). The database part of OpenLineage's naming convention is not known from SQL.
+- one ``dataset_namespace`` is used for every dataset, including paths, which keep their full URI as name.
+- unexpanded wildcards (``*``) and columns not resolved to a single table are left out of the ``columnLineage`` facet.
+
+.. _OpenLineage: https://openlineage.io
