@@ -327,6 +327,23 @@ def list_alias_expression_column_aliases(segment: BaseSegment) -> list[BaseSegme
     return []
 
 
+def list_select_clause_element_column_aliases(segment: BaseSegment) -> list[str]:
+    """
+    For a select_clause_element segment, list the names in the column alias list of a
+    generator function supported by hive and sparksql:
+        SELECT stack(2, 'a', col1, 'b', col2) AS (col3, col4)
+        SELECT posexplode(col1) (col2, col3)
+    Return an empty list when the alias is not a column alias list.
+    """
+    if alias_expression := segment.get_child("alias_expression"):
+        if not alias_expression.get_child("identifier"):
+            return [
+                str(identifier.raw)
+                for identifier in list_alias_expression_column_aliases(alias_expression)
+            ]
+    return []
+
+
 def extract_alias_and_column_names(
     segment: BaseSegment,
 ) -> tuple[str | None, list[str]]:
@@ -828,9 +845,12 @@ def extract_column_and_alias(
     alias = None
     columns = []
     sub_segments = list_child_segments(segment, check_bracketed)
+    column_aliases = list_select_clause_element_column_aliases(segment)
     for sub_segment in sub_segments:
         if sub_segment.type == "alias_expression":
-            alias = extract_identifier(sub_segment)
+            # a column alias list names several columns, there is no single alias
+            if not column_aliases:
+                alias = extract_identifier(sub_segment)
         elif sub_segment.type in SOURCE_COLUMN_SEGMENT_TYPE or is_wildcard(sub_segment):
             res = extract_source_columns(sub_segment)
             columns += res if res else []

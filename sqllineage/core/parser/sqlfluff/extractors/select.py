@@ -238,4 +238,9 @@ class SelectExtractor(BaseExtractor, SourceHandlerMixin):
         """
         if segment.type == "select_clause":
             for sub_segment in segment.get_children("select_clause_element"):
-                self.columns.append(SqlFluffColumn.of(sub_segment))
+                # a generator function with a column alias list generates several
+                # columns: stack(2, 'a', col1, 'b', col2) AS (col3, col4)
+                self.columns.extend(
+                    SqlFluffColumn.of_column_alias_list(sub_segment)
+                    or [SqlFluffColumn.of(sub_segment)]
+                )
