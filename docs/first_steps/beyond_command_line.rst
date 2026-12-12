@@ -29,6 +29,10 @@ the same functionality.
     db2.table22
     # likewise for target tables
     >>> for tbl in result.target_tables: print(tbl)
-    db3.table13
+    db3.table3
+    # To export the lineage as an OpenLineage RunEvent dict
+    >>> event = result.to_openlineage(namespace="hive://metastore:9083", job_name="etl_job")
+    >>> [ds["name"] for ds in event["outputs"]]
+    ['db3.table3']
     # To pop up a webserver for visualization
     >>> result.draw()

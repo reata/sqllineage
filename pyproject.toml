@@ -45,6 +45,7 @@ dynamic = ["version"]
 [dependency-groups]
 dev = [
     "black>=26.1.0",
+    "jsonschema>=4.18.0",
     "mypy>=1.19.0",
     "pytest>=8.4.1",
     "pytest-cov>=6.2.1",
