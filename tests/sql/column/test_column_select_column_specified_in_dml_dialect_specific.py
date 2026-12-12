@@ -36,3 +36,23 @@ FROM source_tbl"""
         dialect=dialect,
         test_sqlparse=False,
     )
+
+
+@pytest.mark.parametrize("dialect", ["greenplum", "postgres"])
+def test_create_materialized_view_with_custom_columns(dialect: str):
+    assert_column_lineage_equal(
+        "CREATE MATERIALIZED VIEW my_view (random1, random2) AS "
+        "SELECT col1, col2 FROM tbl",
+        [
+            (
+                ColumnQualifierTuple("col1", "tbl"),
+                ColumnQualifierTuple("random1", "my_view"),
+            ),
+            (
+                ColumnQualifierTuple("col2", "tbl"),
+                ColumnQualifierTuple("random2", "my_view"),
+            ),
+        ],
+        dialect=dialect,
+        test_sqlparse=False,
+    )

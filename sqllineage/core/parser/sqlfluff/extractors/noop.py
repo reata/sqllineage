@@ -14,6 +14,7 @@ class NoopExtractor(BaseExtractor):
         "delete_statement",
         "truncate_table",
         "refresh_statement",
+        "refresh_materialized_view_statement",
         "cache_table",
         "uncache_table",
         "show_statement",
