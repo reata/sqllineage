@@ -25,6 +25,18 @@ def test_refresh_table(dialect: str):
     assert_table_lineage_equal("refresh table tab1", dialect=dialect)
 
 
+@pytest.mark.parametrize("dialect", ["greenplum", "postgres", "redshift"])
+def test_refresh_materialized_view(dialect: str):
+    assert_table_lineage_equal("REFRESH MATERIALIZED VIEW view1", dialect=dialect)
+
+
+@pytest.mark.parametrize(
+    "dialect", ["bigquery", "greenplum", "postgres", "redshift", "snowflake"]
+)
+def test_drop_materialized_view(dialect: str):
+    assert_table_lineage_equal("DROP MATERIALIZED VIEW view1", dialect=dialect)
+
+
 @pytest.mark.parametrize("dialect", ["databricks", "sparksql"])
 def test_cache_table(dialect: str):
     assert_table_lineage_equal("cache table tab1 select * from tab2", dialect=dialect)
