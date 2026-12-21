@@ -255,6 +255,7 @@ class RustworkXGraphOperator(GraphOperator):
     def to_cytoscape(
         self, compound: bool = False
     ) -> list[dict[str, dict[str, object]]]:
+        nodes: list[dict[str, dict[str, object]]]
         if compound:
             parents_dict = {}
             for node_idx in self.graph.node_indices():
