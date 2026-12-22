@@ -324,6 +324,30 @@ def test_table_selfloop_classified_as_source_and_target(graph_operator):
         assert Table("tab1") not in lr.intermediate_tables
 
 
+@parametrize_graph_operator
+def test_table_loop_across_statements_classified_by_order(graph_operator):
+    # https://github.com/reata/sqllineage/issues/745
+    sql = """INSERT OVERWRITE TABLE tmp_a SELECT * FROM fact;
+INSERT OVERWRITE TABLE tmp_b SELECT * FROM tmp_a;
+INSERT OVERWRITE TABLE fact SELECT * FROM tmp_b;"""
+    with SQLLineageConfig(GRAPH_OPERATOR_CLASS=graph_operator):
+        lr = LineageRunner(sql, dialect="hive")
+        assert lr.source_tables == [Table("fact")]
+        assert lr.target_tables == [Table("fact")]
+        assert lr.intermediate_tables == [Table("tmp_a"), Table("tmp_b")]
+
+
+@parametrize_graph_operator
+def test_intermediate_table_in_acyclic_chain_remains_intermediate(graph_operator):
+    sql = """CREATE TABLE tab_a AS SELECT * FROM tab_b;
+INSERT INTO tab_c SELECT * FROM tab_a;"""
+    with SQLLineageConfig(GRAPH_OPERATOR_CLASS=graph_operator):
+        lr = LineageRunner(sql)
+        assert lr.source_tables == [Table("tab_b")]
+        assert lr.target_tables == [Table("tab_c")]
+        assert lr.intermediate_tables == [Table("tab_a")]
+
+
 def test_respect_sqlfluff_configuration_file(tmp_path):
     sqlfluff_config = """[sqlfluff:templater:jinja:context]
 num_things=456

@@ -9,6 +9,9 @@ class NodeTag(StrEnum):
     SOURCE_ONLY = "source_only"
     TARGET_ONLY = "target_only"
     SELFLOOP = "selfloop"
+    ORDER_SOURCE = "order_source"
+    ORDER_TARGET = "order_target"
+    ORDER_INTERMEDIATE = "order_intermediate"
 
 
 class EdgeTag(StrEnum):

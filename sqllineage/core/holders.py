@@ -489,6 +489,11 @@ class SQLLineageHolder(ColumnLineageMixin):
         self._selfloop_tables = self.__retrieve_tag_tables(NodeTag.SELFLOOP)
         self._sourceonly_tables = self.__retrieve_tag_tables(NodeTag.SOURCE_ONLY)
         self._targetonly_tables = self.__retrieve_tag_tables(NodeTag.TARGET_ONLY)
+        self._order_source_tables = self.__retrieve_tag_tables(NodeTag.ORDER_SOURCE)
+        self._order_target_tables = self.__retrieve_tag_tables(NodeTag.ORDER_TARGET)
+        self._order_intermediate_tables = self.__retrieve_tag_tables(
+            NodeTag.ORDER_INTERMEDIATE
+        )
 
     @property
     def table_lineage_graph(self) -> GraphOperator:
@@ -520,6 +525,7 @@ class SQLLineageHolder(ColumnLineageMixin):
         source_tables = set(self.table_lineage_graph.retrieve_source_vertices())
         source_tables |= self._selfloop_tables
         source_tables |= self._sourceonly_tables
+        source_tables |= self._order_source_tables
         return source_tables
 
     @property
@@ -530,6 +536,7 @@ class SQLLineageHolder(ColumnLineageMixin):
         target_tables = set(self.table_lineage_graph.retrieve_target_vertices())
         target_tables |= self._selfloop_tables
         target_tables |= self._targetonly_tables
+        target_tables |= self._order_target_tables
         return target_tables
 
     @property
@@ -557,6 +564,11 @@ class SQLLineageHolder(ColumnLineageMixin):
             > 0
         }
         intermediate_tables -= self.__retrieve_tag_tables(NodeTag.SELFLOOP)
+        # a table in a loop across statements is classified by statement order
+        # instead of node degree alone
+        intermediate_tables -= (
+            self._order_source_tables | self._order_target_tables
+        ) - self._order_intermediate_tables
         return intermediate_tables
 
     def __retrieve_tag_tables(self, tag: NodeTag) -> set[Path | Table]:
@@ -573,6 +585,19 @@ class SQLLineageHolder(ColumnLineageMixin):
         into :class:`sqllineage.core.holders.SQLLineageHolder`
         """
         ngo = get_graph_operator_class()()
+        # capture per-statement read/write order before merging, as some graph
+        # operators share node attribute dicts with the merged graph
+        first_read: dict[Table | Path, int] = {}
+        first_write: dict[Table | Path, int] = {}
+        last_read: dict[Table | Path, int] = {}
+        last_write: dict[Table | Path, int] = {}
+        for idx, holder in enumerate(args):
+            for table in holder.read:
+                first_read.setdefault(table, idx)
+                last_read[table] = idx
+            for table in holder.write:
+                first_write.setdefault(table, idx)
+                last_write[table] = idx
         for holder in args:
             ngo.merge(holder.go)
             if holder.drop:
@@ -627,6 +652,38 @@ class SQLLineageHolder(ColumnLineageMixin):
         ngo.update_vertices(
             *ngo.retrieve_selfloop_vertices(), **{NodeTag.SELFLOOP: True}
         )
+        # in_degree and out_degree alone cannot tell a table that closes a loop
+        # across statements from a genuine intermediate table. For tables with both
+        # in and out lineage edges, use statement order: a table read before it is
+        # written is a source, one whose last use is a write is a target, and one
+        # written then read by a later statement is intermediate.
+        selfloop_tables = {
+            v
+            for v in ngo.retrieve_selfloop_vertices()
+            if isinstance(v, DATASET_CLASSES)
+        }
+        table_nodes = [
+            v
+            for v in ngo.retrieve_vertices_by_props()
+            if isinstance(v, DATASET_CLASSES)
+        ]
+        table_graph = ngo.get_sub_graph(*table_nodes)
+        for tbl in table_nodes:
+            if tbl in selfloop_tables:
+                continue
+            if not (
+                table_graph.retrieve_edges_by_vertex(tbl, EdgeDirection.IN)
+                and table_graph.retrieve_edges_by_vertex(tbl, EdgeDirection.OUT)
+            ):
+                continue
+            fr, fw = first_read.get(tbl), first_write.get(tbl)
+            lr, lw = last_read.get(tbl), last_write.get(tbl)
+            if fr is not None and (fw is None or fr < fw):
+                ngo.update_vertices(tbl, **{NodeTag.ORDER_SOURCE: True})
+            if lw is not None and (lr is None or lw >= lr):
+                ngo.update_vertices(tbl, **{NodeTag.ORDER_TARGET: True})
+            if fw is not None and lr is not None and fw < lr:
+                ngo.update_vertices(tbl, **{NodeTag.ORDER_INTERMEDIATE: True})
         # find all the columns that we can't assign accurately to a parent table
         # (with multiple parent candidates)
         unresolved_column_lineages = [
