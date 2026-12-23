@@ -1,6 +1,7 @@
 import pytest
 from sqlparse.sql import Parenthesis
 
+from sqllineage.config import SQLLineageConfig
 from sqllineage.core.models import Column, Path, Schema, SourcePosition, SubQuery, Table
 from sqllineage.exceptions import SQLLineageException
 
@@ -25,6 +26,13 @@ def test_hash_eq():
     assert len({Schema("a"), Schema("a")}) == 1
     assert Table("a") == Table("a")
     assert len({Table("a"), Table("a")}) == 1
+
+
+def test_table_default_schema_from_config():
+    with SQLLineageConfig(DEFAULT_SCHEMA="ods"):
+        assert str(Table("tab")) == "ods.tab"
+        assert str(Table("db.tab")) == "db.tab"
+    assert str(Table("tab")) == f"{Schema()}.tab"
 
 
 def test_of_dummy():

@@ -58,10 +58,11 @@ class Table:
     Data Class for Table
     """
 
-    def __init__(self, name: str, schema: Schema = Schema(), **kwargs):
+    def __init__(self, name: str, schema: Schema | None = None, **kwargs):
         """
         :param name: table name
-        :param schema: schema as defined by :class:`Schema`
+        :param schema: schema as defined by :class:`Schema`. When omitted, the default
+            schema configured by ``SQLLineageConfig`` is resolved at construction time.
         """
         escaped = kwargs.pop("escaped", False)
         if not escaped and "." in name:
@@ -70,10 +71,10 @@ class Table:
                 raise SQLLineageException("Invalid format for table name: %s.", name)
             self.schema = Schema(schema_name)
             self.raw_name = escape_identifier_name(table_name)
-            if schema:
+            if schema is not None and schema:
                 warnings.warn("Name is in schema.table format, schema param is ignored")
         else:
-            self.schema = schema
+            self.schema = schema if schema is not None else Schema()
             self.raw_name = name if escaped else escape_identifier_name(name)
         self.alias = escape_identifier_name(kwargs.pop("alias", self.raw_name))
         self._str_cache = f"{self.schema}.{self.raw_name}"
