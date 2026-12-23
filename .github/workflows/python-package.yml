@@ -4,7 +4,11 @@
 name: build
 
 on:
+  # Validate master after merge. PR branches are covered by pull_request; an
+  # unfiltered push trigger duplicates every PR build and also runs on tags.
   push:
+    branches:
+      - master
   pull_request:
     branches:
       - master
