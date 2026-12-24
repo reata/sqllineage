@@ -1,6 +1,5 @@
 import logging
 import warnings
-from collections import OrderedDict
 from collections.abc import Callable
 from functools import wraps
 from typing import Any, assert_never
@@ -134,7 +133,7 @@ Target Tables:
         """
         to draw the lineage directed graph
         """
-        draw_options = self._draw_options
+        draw_options = dict(self._draw_options)
         if draw_options.get("f") is None:
             draw_options.pop("f", None)
             draw_options["e"] = self._sql
@@ -268,19 +267,14 @@ Target Tables:
     @staticmethod
     def supported_dialects() -> dict[str, list[str]]:
         """
-        an ordered dict (so we can make sure the default parser implementation comes
-        first) with key, value as parser_name, dialect list respectively
+        a dict (so we can make sure the default parser implementation comes first)
+        with key, value as parser_name, dialect list respectively
         """
-        dialects = OrderedDict(
-            [
-                (
-                    SqlFluffLineageAnalyzer.PARSER_NAME,
-                    SqlFluffLineageAnalyzer.SUPPORTED_DIALECTS,
-                ),
-                (
-                    SqlParseLineageAnalyzer.PARSER_NAME,
-                    SqlParseLineageAnalyzer.SUPPORTED_DIALECTS,
-                ),
-            ]
-        )
-        return dialects
+        return {
+            SqlFluffLineageAnalyzer.PARSER_NAME: (
+                SqlFluffLineageAnalyzer.SUPPORTED_DIALECTS
+            ),
+            SqlParseLineageAnalyzer.PARSER_NAME: (
+                SqlParseLineageAnalyzer.SUPPORTED_DIALECTS
+            ),
+        }
