@@ -1,6 +1,3 @@
-from functools import reduce
-from operator import add
-
 import sqlparse
 from sqlparse.sql import (
     Comparison,
@@ -285,14 +282,11 @@ class SqlParseLineageAnalyzer(LineageAnalyzer):
         elif isinstance(token, IdentifierList):
             # IdentifierList for SQL89 style of JOIN or multiple CTEs,
             # this is actually SubQueries
-            result = reduce(
-                add,
-                [
-                    SqlParseLineageAnalyzer._parse_subquery(identifier)
-                    for identifier in token.get_sublists()
-                ],
-                [],
-            )
+            result = [
+                subquery
+                for identifier in token.get_sublists()
+                for subquery in SqlParseLineageAnalyzer._parse_subquery(identifier)
+            ]
         elif isinstance(token, Parenthesis) and is_subquery(token):
             # Parenthesis for SubQuery without alias, this is valid syntax for certain
             # SQL dialect
