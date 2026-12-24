@@ -70,3 +70,10 @@ def test_graph_visualization_checks_metadata_connection():
     # that would hang the test.
     with pytest.raises(MetaDataProviderException):
         main(["-g", f"--sqlalchemy_url={_UNOPENABLE_SQLITE_URL}"])
+
+
+def test_cli_invalid_port():
+    for bad_port in ("-1", "65536", "99999", "not-an-integer"):
+        with pytest.raises(SystemExit) as excinfo:
+            main(["-g", "--port", bad_port])
+        assert excinfo.value.code == 2
