@@ -33,6 +33,26 @@ def _build_metadata_provider(args: argparse.Namespace) -> MetaDataProvider:
     return DummyMetaDataProvider()
 
 
+def _port(value: str) -> int:
+    """Validate that ``--port`` is a usable TCP/UDP port number (0-65535).
+
+    argparse converts a raised :class:`argparse.ArgumentTypeError` into a clean
+    error message and a non-zero exit instead of letting an out-of-range value
+    propagate into the webserver and crash with a traceback.
+    """
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"invalid --port value: {value!r} (must be an integer)"
+        )
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError(
+            f"invalid --port value: {port} (must be between 0 and 65535)"
+        )
+    return port
+
+
 def main(args=None) -> None:
     """
     The command line interface entry point.
@@ -81,10 +101,10 @@ def main(args=None) -> None:
     parser.add_argument(
         "-p",
         "--port",
-        help="the port visualization webserver will be listening on",
-        type=int,
+        help="the port visualization webserver will be listening on (0-65535)",
+        type=_port,
         default=DEFAULT_PORT,
-        metavar="<port_number>{0..65536}",
+        metavar="<port_number>",
     )
     parser.add_argument(
         "-d",
