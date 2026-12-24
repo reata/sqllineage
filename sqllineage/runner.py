@@ -40,7 +40,7 @@ class LineageRunner:
         self,
         sql: str,
         dialect: str = DEFAULT_DIALECT,
-        metadata_provider: MetaDataProvider = DummyMetaDataProvider(),
+        metadata_provider: MetaDataProvider | None = None,
         verbose: bool = False,
         silent_mode: bool = False,
         draw_options: dict[str, Any] | None = None,
@@ -51,7 +51,10 @@ class LineageRunner:
 
         :param sql: a string representation of SQL statements.
         :param dialect: sql dialect
-        :param metadata_provider: metadata service object providing table schema
+        :param metadata_provider: metadata service object providing table schema.
+            When omitted, a new empty
+            :class:`sqllineage.core.metadata.dummy.DummyMetaDataProvider` is created
+            for this runner.
         :param verbose: verbose flag indicating whether statement-wise lineage result
             will be shown
         :param silent_mode: boolean flag indicating whether to skip lineage analysis for
@@ -73,7 +76,9 @@ class LineageRunner:
         self._evaluated = False
         self._stmt: list[str] = []
         self._dialect = dialect
-        self._metadata_provider = metadata_provider
+        self._metadata_provider = (
+            DummyMetaDataProvider() if metadata_provider is None else metadata_provider
+        )
         self._silent_mode = silent_mode
 
     @lazy_method

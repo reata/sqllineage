@@ -6,6 +6,12 @@ import pytest
 
 from sqllineage.cli import main
 from sqllineage.config import SQLLineageConfig
+from sqllineage.exceptions import MetaDataProviderException
+
+# SQLite cannot open an existing directory as a database. Constructing
+# SQLAlchemyMetaDataProvider connects once to validate its URL, so this URL makes any
+# code path that builds the provider fail deterministically.
+_UNOPENABLE_SQLITE_URL = f"sqlite:///{os.path.dirname(os.path.abspath(__file__))}"
 
 
 @patch("socketserver.BaseServer.serve_forever")
@@ -49,3 +55,18 @@ def test_file_permission_error(_):
     with pytest.raises(SystemExit) as e:
         main(["-f", __file__])
     assert e.value.code == 1
+
+
+def test_dialects_do_not_connect_to_metadata_database(capsys):
+    # --dialects never reads metadata. If the command still built the provider, this
+    # URL would make it fail, so printing the dialect list proves it did not connect.
+    main(["-ds", f"--sqlalchemy_url={_UNOPENABLE_SQLITE_URL}"])
+    assert capsys.readouterr().out
+
+
+def test_graph_visualization_checks_metadata_connection():
+    # Graph visualization does use metadata, so building the provider must still fail
+    # for this URL -- and do so before draw_lineage_graph starts a blocking webserver
+    # that would hang the test.
+    with pytest.raises(MetaDataProviderException):
+        main(["-g", f"--sqlalchemy_url={_UNOPENABLE_SQLITE_URL}"])

@@ -18,7 +18,9 @@ _unpivot_dialects = [
 ]
 
 
-def _unpivot_lineage(target: str = "tab1") -> list:
+def _unpivot_lineage(
+    target: str = "tab1",
+) -> list[tuple[ColumnQualifierTuple, ColumnQualifierTuple]]:
     return [
         (ColumnQualifierTuple("id", "tab2"), ColumnQualifierTuple("id", target)),
         (ColumnQualifierTuple("q1", "tab2"), ColumnQualifierTuple("quarter", target)),

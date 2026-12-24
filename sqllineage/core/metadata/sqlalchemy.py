@@ -36,7 +36,8 @@ class SQLAlchemyMetaDataProvider(MetaDataProvider):
                 f"SQLAlchemy dialect driver {u.drivername} is not installed correctly"
             ) from e
         try:
-            self.engine.connect()
+            with self.engine.connect():
+                pass
         except OperationalError as e:
             raise MetaDataProviderException(f"Could not connect to {url}") from e
 
