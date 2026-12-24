@@ -1,6 +1,3 @@
-from functools import reduce
-from operator import add
-
 from sqlfluff.core.parser import BaseSegment
 
 from sqllineage.core.holders import SubQueryLineageHolder
@@ -59,9 +56,10 @@ class BaseExtractor:
         if no extractor can process the statement
         """
         for extractor_cls in cls.__subclasses__():
-            extractor = extractor_cls(dialect, metadata_provider)
-            if segment.type in extractor.SUPPORTED_STMT_TYPES:
-                return extractor.extract(segment, context)
+            if segment.type in extractor_cls.SUPPORTED_STMT_TYPES:
+                return extractor_cls(dialect, metadata_provider).extract(
+                    segment, context
+                )
         return None
 
     def extract(
@@ -96,14 +94,13 @@ class BaseExtractor:
         identifiers = segment.get_children("from_expression")
         if identifiers and len(identifiers) > 1:
             # for SQL89 style of JOIN or multiple CTEs, this is actually SubQueries
-            return reduce(
-                add,
-                [
-                    BaseExtractor._parse_subquery(list_subqueries(identifier))
-                    for identifier in identifiers
-                ],
-                [],
-            )
+            return [
+                subquery
+                for identifier in identifiers
+                for subquery in BaseExtractor._parse_subquery(
+                    list_subqueries(identifier)
+                )
+            ]
         if segment.type in ["select_clause", "from_clause", "where_clause"]:
             result = BaseExtractor._parse_subquery(list_subqueries(segment))
         elif is_subquery(segment):
