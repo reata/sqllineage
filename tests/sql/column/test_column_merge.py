@@ -1,3 +1,5 @@
+import pytest
+
 from sqllineage.utils.entities import ColumnQualifierTuple
 
 from ...helpers import assert_column_lineage_equal
@@ -172,3 +174,72 @@ WHEN NOT MATCHED THEN INSERT (k, v) VALUES (src.k, COALESCE(src.v, src.v1))"""
         ],
         test_sqlparse=False,
     )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        """MERGE INTO target
+USING src ON target.k = src.k
+WHEN MATCHED THEN UPDATE SET v = target.v + src.v1""",
+        """MERGE INTO target AS T
+USING src AS s ON t.k = s.k
+WHEN MATCHED THEN UPDATE SET v = t.v + s.v1""",
+        """MERGE INTO target AS t
+USING (SELECT k, v1 AS v2 FROM src) AS s ON t.k = s.k
+WHEN MATCHED THEN UPDATE SET v = t.v + s.v2""",
+    ],
+)
+def test_merge_into_update_from_target_column(sql):
+    assert_column_lineage_equal(
+        sql,
+        [
+            (ColumnQualifierTuple("v", "target"), ColumnQualifierTuple("v", "target")),
+            (ColumnQualifierTuple("v1", "src"), ColumnQualifierTuple("v", "target")),
+        ],
+        test_sqlparse=False,
+    )
+
+
+def test_merge_into_update_source_table_name_same_as_aliased_target():
+    sql = """MERGE INTO db1.tab AS t
+USING db2.tab ON t.k = tab.k
+WHEN MATCHED THEN UPDATE SET v = t.v + tab.v1"""
+    assert_column_lineage_equal(
+        sql,
+        [
+            (
+                ColumnQualifierTuple("v", "db1.tab"),
+                ColumnQualifierTuple("v", "db1.tab"),
+            ),
+            (
+                ColumnQualifierTuple("v1", "db2.tab"),
+                ColumnQualifierTuple("v", "db1.tab"),
+            ),
+        ],
+        test_sqlparse=False,
+    )
+
+
+@pytest.mark.parametrize("dialect", ["ansi", "snowflake", "sparksql", "tsql"])
+@pytest.mark.parametrize("value", ["DEFAULT", "NULL"])
+def test_merge_into_insert_with_default_or_null(value, dialect):
+    sql = f"""MERGE INTO target
+USING src ON target.k = src.k
+WHEN NOT MATCHED THEN INSERT (k, v, v1) VALUES (src.k, {value}, src.v1)"""
+    assert_column_lineage_equal(
+        sql,
+        [
+            (ColumnQualifierTuple("k", "src"), ColumnQualifierTuple("k", "target")),
+            (ColumnQualifierTuple("v1", "src"), ColumnQualifierTuple("v1", "target")),
+        ],
+        dialect=dialect,
+        test_sqlparse=False,
+    )
+
+
+def test_merge_into_insert_without_column_list_tsql():
+    sql = """MERGE INTO target
+USING src ON target.k = src.k
+WHEN NOT MATCHED THEN INSERT VALUES (src.k, src.v);"""
+    assert_column_lineage_equal(sql, dialect="tsql", test_sqlparse=False)

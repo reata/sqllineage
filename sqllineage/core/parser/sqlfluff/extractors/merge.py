@@ -14,6 +14,7 @@ from sqllineage.core.parser.sqlfluff.utils import (
     list_child_segments,
 )
 from sqllineage.utils.entities import AnalyzerContext, ColumnQualifierTuple
+from sqllineage.utils.helpers import escape_identifier_name
 
 
 class MergeExtractor(BaseExtractor):
@@ -31,6 +32,8 @@ class MergeExtractor(BaseExtractor):
         holder = StatementLineageHolder()
         src_flag = tgt_flag = False
         direct_source: Table | SubQuery | None = None
+        # the target table, by the names a qualified column can refer to it with
+        target_mapping: dict[str, Table] = {}
         segments = list_child_segments(statement)
         for i, segment in enumerate(segments):
             if segment.type == "merge_match":
@@ -54,7 +57,11 @@ class MergeExtractor(BaseExtractor):
                                     tgt_col = Column(tgt_cqt.column)
                                     tgt_col.parent = list(holder.write)[0]
                                     self._add_source_column_lineage(
-                                        holder, src_cqts, tgt_col, direct_source
+                                        holder,
+                                        src_cqts,
+                                        tgt_col,
+                                        direct_source,
+                                        target_mapping,
                                     )
                 for merge_when_not_matched_clause in merge_match.get_children(
                     "merge_when_not_matched_clause"
@@ -91,16 +98,27 @@ class MergeExtractor(BaseExtractor):
                                         values_flag = True
 
                             if values_bracketed:
-                                for j, e in enumerate(
-                                    values_bracketed.get_children(
-                                        "literal", "expression"
+                                # keep every value, no matter its type, so that each
+                                # one is paired with the column at its position
+                                values = [
+                                    seg
+                                    for seg in list_child_segments(
+                                        values_bracketed, check_bracketed=False
                                     )
-                                ):
+                                    if seg.type
+                                    not in ("start_bracket", "end_bracket", "comma")
+                                ]
+                                for tgt_col, value in zip(insert_columns, values):
+                                    # some dialects parse the DEFAULT keyword as a
+                                    # column_reference
+                                    if value.raw_upper == "DEFAULT":
+                                        continue
                                     self._add_source_column_lineage(
                                         holder,
-                                        extract_source_columns(e),
-                                        insert_columns[j],
+                                        extract_source_columns(value),
+                                        tgt_col,
                                         direct_source,
+                                        target_mapping,
                                     )
             elif segment.type == "keyword":
                 if segment.raw_upper in ["MERGE", "INTO"]:
@@ -112,6 +130,14 @@ class MergeExtractor(BaseExtractor):
             if tgt_flag:
                 if table := self.find_table(segment):
                     holder.add_write(table)
+                    next_segment = segments[i + 1]
+                    # an alias hides the table name
+                    name = (
+                        escape_identifier_name(extract_identifier(next_segment))
+                        if next_segment.type == "alias_expression"
+                        else table.raw_name
+                    )
+                    target_mapping = {name: table, str(table): table}
                 tgt_flag = False
             if src_flag:
                 if table := self.find_table(segment):
@@ -150,9 +176,16 @@ class MergeExtractor(BaseExtractor):
         src_cqts: list[ColumnQualifierTuple],
         tgt_col: Column,
         direct_source: Table | SubQuery | None,
+        target_mapping: dict[str, Table],
     ) -> None:
         for src_cqt in src_cqts:
             src_col = Column(src_cqt.column)
-            if direct_source is not None:
-                src_col.parent = direct_source
+            # SET col1 = tgt.col1 + src.col2 also reads the target table
+            parent = (
+                target_mapping.get(escape_identifier_name(src_cqt.qualifier))
+                if src_cqt.qualifier is not None
+                else None
+            ) or direct_source
+            if parent is not None:
+                src_col.parent = parent
             holder.add_column_lineage(src_col, tgt_col)
