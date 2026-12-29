@@ -377,3 +377,27 @@ FROM tab2"""
         dialect=dialect,
         test_sqlparse=False,
     )
+
+
+@pytest.mark.parametrize("dialect", ["trino"])
+def test_create_table_with_properties(dialect: str):
+    # the bracketed after WITH holds table properties, not target columns
+    sql = """CREATE TABLE tab1
+WITH (format = 'ORC')
+AS SELECT col1, col2 AS col3
+FROM tab2"""
+    assert_column_lineage_equal(
+        sql,
+        [
+            (
+                ColumnQualifierTuple("col1", "tab2"),
+                ColumnQualifierTuple("col1", "tab1"),
+            ),
+            (
+                ColumnQualifierTuple("col2", "tab2"),
+                ColumnQualifierTuple("col3", "tab1"),
+            ),
+        ],
+        dialect=dialect,
+        test_sqlparse=False,
+    )

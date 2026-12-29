@@ -93,7 +93,8 @@ class CreateInsertExtractor(BaseExtractor):
             elif segment.type == "bracketed":
                 if part_flag:
                     part_flag = False
-                    # partition columns is handled ahead of the for loop, just continue
+                    # partition columns is handled ahead of the for loop and table
+                    # properties are skipped, just continue
                     continue
                 else:
                     # In case of bracketed column reference, add these target columns
@@ -143,7 +144,8 @@ class CreateInsertExtractor(BaseExtractor):
                     tgt_flag = True
                 elif segment.raw_upper in ["LIKE", "CLONE"]:
                     src_flag = True
-                elif segment.raw_upper == "PARTITION":
+                elif segment.raw_upper in ["PARTITION", "WITH"]:
+                    # trino CREATE TABLE tab WITH (format = 'ORC'): table properties
                     part_flag = True
                 continue
 
