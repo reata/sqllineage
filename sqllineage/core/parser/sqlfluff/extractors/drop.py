@@ -11,7 +11,11 @@ class DropExtractor(BaseExtractor):
     Drop statement lineage extractor
     """
 
-    SUPPORTED_STMT_TYPES = ["drop_table_statement", "drop_view_statement"]
+    SUPPORTED_STMT_TYPES = [
+        "drop_table_statement",
+        "drop_view_statement",
+        "drop_materialized_view_statement",
+    ]
 
     def extract(
         self,

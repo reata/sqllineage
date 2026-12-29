@@ -98,3 +98,15 @@ def test_create_clone(dialect: str):
         dialect=dialect,
         test_sqlparse=False,
     )
+
+
+@pytest.mark.parametrize(
+    "dialect", ["bigquery", "databricks", "greenplum", "postgres", "redshift"]
+)
+def test_create_materialized_view(dialect: str):
+    assert_table_lineage_equal(
+        "CREATE MATERIALIZED VIEW view1 AS SELECT * FROM tab1",
+        {"tab1"},
+        {"view1"},
+        dialect,
+    )
