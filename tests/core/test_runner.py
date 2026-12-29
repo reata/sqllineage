@@ -16,6 +16,12 @@ parametrize_graph_operator = pytest.mark.parametrize(
 )
 
 
+def test_default_metadata_provider_is_not_shared():
+    first = LineageRunner("select * from tab1")
+    second = LineageRunner("select * from tab2")
+    assert first._metadata_provider is not second._metadata_provider
+
+
 @parametrize_graph_operator
 def test_runner_dummy(graph_operator):
     with SQLLineageConfig(GRAPH_OPERATOR_CLASS=graph_operator):
