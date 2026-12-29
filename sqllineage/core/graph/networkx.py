@@ -143,6 +143,7 @@ class NetworkXGraphOperator(GraphOperator):
     def to_cytoscape(
         self, compound: bool = False
     ) -> list[dict[str, dict[str, object]]]:
+        nodes: list[dict[str, dict[str, object]]]
         if compound:
             parents_dict = {
                 node.parent: {

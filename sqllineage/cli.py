@@ -17,12 +17,20 @@ from sqllineage import (
 )
 from sqllineage.core.metadata.dummy import DummyMetaDataProvider
 from sqllineage.core.metadata.sqlalchemy import SQLAlchemyMetaDataProvider
+from sqllineage.core.metadata_provider import MetaDataProvider
 from sqllineage.drawing import draw_lineage_graph
 from sqllineage.runner import LineageRunner
 from sqllineage.utils.constant import LineageLevel
 from sqllineage.utils.helpers import extract_file_path_from_args, extract_sql_from_args
 
 logger = logging.getLogger(__name__)
+
+
+def _build_metadata_provider(args: argparse.Namespace) -> MetaDataProvider:
+    """Build lazily because SQLAlchemyMetaDataProvider connects to validate its URL."""
+    if args.sqlalchemy_url:
+        return SQLAlchemyMetaDataProvider(args.sqlalchemy_url)
+    return DummyMetaDataProvider()
 
 
 def main(args=None) -> None:
@@ -106,14 +114,10 @@ def main(args=None) -> None:
         type=str,
     )
     args = parser.parse_args(args)
-    metadata_provider = (
-        SQLAlchemyMetaDataProvider(args.sqlalchemy_url)
-        if args.sqlalchemy_url
-        else DummyMetaDataProvider()
-    )
     if args.e and args.f:
         warnings.warn("Both -e and -f options are specified. -e option will be ignored")
     if args.f or args.e:
+        metadata_provider = _build_metadata_provider(args)
         sql = extract_sql_from_args(args)
         file_path = extract_file_path_from_args(args)
         runner = LineageRunner(
@@ -140,7 +144,7 @@ def main(args=None) -> None:
             **{
                 "host": args.host,
                 "port": args.port,
-                "metadata_provider": metadata_provider,
+                "metadata_provider": _build_metadata_provider(args),
             }
         )
     elif args.dialects:

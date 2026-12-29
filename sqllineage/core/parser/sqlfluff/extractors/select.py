@@ -11,7 +11,7 @@ from sqllineage.core.parser.sqlfluff.models import (
 )
 from sqllineage.core.parser.sqlfluff.utils import (
     extract_from_expression_element_alias,
-    extract_unpivot_columns,
+    extract_table_operator_columns,
     find_table_identifier,
     is_set_expression,
     list_child_segments,
@@ -80,7 +80,7 @@ class SelectExtractor(BaseExtractor, SourceHandlerMixin):
             self._list_table_from_from_clause_or_join_clause(segment, holder)
         )
         self._handle_lateral_view(segment)
-        self._handle_unpivot(segment)
+        self._handle_pivot_and_unpivot(segment)
         self._handle_column(segment)
 
     def _handle_swap_partition(
@@ -135,13 +135,14 @@ class SelectExtractor(BaseExtractor, SourceHandlerMixin):
             ]
         )
 
-    def _handle_unpivot(self, segment: BaseSegment) -> None:
+    def _handle_pivot_and_unpivot(self, segment: BaseSegment) -> None:
         """
-        A handler for UNPIVOT operator:
+        A handler for PIVOT and UNPIVOT operators:
             SELECT col1, col2 FROM tab UNPIVOT (col1 FOR col2 IN (col3, col4)) AS alias
-        col1 and col2 are created by UNPIVOT from col3 and col4, they're not columns of
-        tab. The columns of this query referring to them, unqualified or qualified by
-        alias, are read from col3 and col4.
+            SELECT col3 FROM tab PIVOT (sum(col1) FOR col2 IN ('a' AS col3)) AS alias
+        col1 and col2 are created by UNPIVOT from col3 and col4, and col3 by PIVOT from
+        col1 and col2, they're not columns of tab. The columns of this query referring
+        to them, unqualified or qualified by alias, are read from their sources.
         """
         if segment.type == "from_clause":
             # columns of the current query in a set expression, the select clause is
@@ -155,7 +156,9 @@ class SelectExtractor(BaseExtractor, SourceHandlerMixin):
                 no_recursive_seg_type="select_statement",
             ):
                 if not (
-                    unpivot_columns := extract_unpivot_columns(from_expression_element)
+                    created_columns := extract_table_operator_columns(
+                        from_expression_element
+                    )
                 ):
                     continue
                 alias = extract_from_expression_element_alias(from_expression_element)
@@ -169,7 +172,7 @@ class SelectExtractor(BaseExtractor, SourceHandlerMixin):
                             (src_col, qualifier)
                             for raw_name, qualifier in column.source_columns
                             for src_col in (
-                                unpivot_columns.get(raw_name, [raw_name])
+                                created_columns.get(raw_name, [raw_name])
                                 if qualifier in qualifiers
                                 else [raw_name]
                             )

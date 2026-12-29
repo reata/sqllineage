@@ -1,17 +1,18 @@
-from unittest.mock import Mock
-
 from sqlfluff.core import Linter
 
-from sqllineage.core.parser.sqlfluff.utils import (
-    extract_source_columns,
-    find_from_expression_element,
-)
+from sqllineage.core.parser.sqlfluff.extractors.base import BaseExtractor
+from sqllineage.core.parser.sqlfluff.utils import find_from_expression_element
 
 
-def test_column_extract_source_columns():
-    segment_mock = Mock()
-    segment_mock.type = ""
-    assert [] == extract_source_columns(segment_mock)
+def test_extractor_statement_types_are_unique():
+    statement_types = [
+        statement_type
+        for extractor in BaseExtractor.__subclasses__()
+        for statement_type in extractor.SUPPORTED_STMT_TYPES
+    ]
+
+    assert statement_types
+    assert len(statement_types) == len(set(statement_types))
 
 
 def test_return_none_find_from_expression_element():

@@ -1,6 +1,5 @@
 import logging
 import warnings
-from collections import OrderedDict
 from collections.abc import Callable
 from functools import wraps
 from typing import Any, assert_never
@@ -39,7 +38,7 @@ class LineageRunner:
         self,
         sql: str,
         dialect: str = DEFAULT_DIALECT,
-        metadata_provider: MetaDataProvider = DummyMetaDataProvider(),
+        metadata_provider: MetaDataProvider | None = None,
         verbose: bool = False,
         silent_mode: bool = False,
         draw_options: dict[str, Any] | None = None,
@@ -50,7 +49,10 @@ class LineageRunner:
 
         :param sql: a string representation of SQL statements.
         :param dialect: sql dialect
-        :param metadata_provider: metadata service object providing table schema
+        :param metadata_provider: metadata service object providing table schema.
+            When omitted, a new empty
+            :class:`sqllineage.core.metadata.dummy.DummyMetaDataProvider` is created
+            for this runner.
         :param verbose: verbose flag indicating whether statement-wise lineage result
             will be shown
         :param silent_mode: boolean flag indicating whether to skip lineage analysis for
@@ -72,7 +74,9 @@ class LineageRunner:
         self._evaluated = False
         self._stmt: list[str] = []
         self._dialect = dialect
-        self._metadata_provider = metadata_provider
+        self._metadata_provider = (
+            DummyMetaDataProvider() if metadata_provider is None else metadata_provider
+        )
         self._silent_mode = silent_mode
 
     @lazy_method
@@ -129,7 +133,7 @@ Target Tables:
         """
         to draw the lineage directed graph
         """
-        draw_options = self._draw_options
+        draw_options = dict(self._draw_options)
         if draw_options.get("f") is None:
             draw_options.pop("f", None)
             draw_options["e"] = self._sql
@@ -263,19 +267,14 @@ Target Tables:
     @staticmethod
     def supported_dialects() -> dict[str, list[str]]:
         """
-        an ordered dict (so we can make sure the default parser implementation comes
-        first) with key, value as parser_name, dialect list respectively
+        a dict (so we can make sure the default parser implementation comes first)
+        with key, value as parser_name, dialect list respectively
         """
-        dialects = OrderedDict(
-            [
-                (
-                    SqlFluffLineageAnalyzer.PARSER_NAME,
-                    SqlFluffLineageAnalyzer.SUPPORTED_DIALECTS,
-                ),
-                (
-                    SqlParseLineageAnalyzer.PARSER_NAME,
-                    SqlParseLineageAnalyzer.SUPPORTED_DIALECTS,
-                ),
-            ]
-        )
-        return dialects
+        return {
+            SqlFluffLineageAnalyzer.PARSER_NAME: (
+                SqlFluffLineageAnalyzer.SUPPORTED_DIALECTS
+            ),
+            SqlParseLineageAnalyzer.PARSER_NAME: (
+                SqlParseLineageAnalyzer.SUPPORTED_DIALECTS
+            ),
+        }

@@ -2,6 +2,38 @@
 Changelog
 *********
 
+v1.5.10
+=======
+:Date: December 22, 2026
+
+Following Python's end-of-life schedule, this minor release adds support for Python 3.15 and drops Python 3.10,
+bringing the minimum supported version to 3.11. This release is focused on column lineage fixes, broadening its
+coverage for PIVOT/UNPIVOT, lateral views and table functions, array and struct constructors, and lambda functions.
+
+Enhancement
+-------------
+* Add support for Python 3.15 (`#875 <https://github.com/reata/sqllineage/pull/875>`_)
+* Drop support for Python 3.10 (`#874 <https://github.com/reata/sqllineage/pull/874>`_)
+* Column lineage for PIVOT and UNPIVOT, covering columns created by PIVOT, UNPIVOT value and name columns, and aliases after the operators (`#906 <https://github.com/reata/sqllineage/issues/906>`_, `#896 <https://github.com/reata/sqllineage/issues/896>`_, `#883 <https://github.com/reata/sqllineage/issues/883>`_)
+* Column lineage through lambda functions like transform(col1, x -> x + col2) (`#888 <https://github.com/reata/sqllineage/pull/888>`_)
+* Column lineage through struct constructors and named function arguments (`#885 <https://github.com/reata/sqllineage/pull/885>`_)
+* Column lineage through array constructors like ARRAY[col1, col2] and [col1, col2] (`#882 <https://github.com/reata/sqllineage/pull/882>`_)
+* Snowflake/Oracle multi-table INSERT (INSERT ALL / INSERT FIRST) raises SQLLineageException (`#865 <https://github.com/reata/sqllineage/issues/865>`_)
+* Parse statements including CROSS APPLY (`#861 <https://github.com/reata/sqllineage/issues/861>`_)
+* Lineage for `lateral view explode` (`#636 <https://github.com/reata/sqllineage/issues/636>`_)
+* Column Level Lineage for SELECT * EXCEPT() (BigQuery) (`#576 <https://github.com/reata/sqllineage/issues/576>`_)
+* Column Lineage for UNNEST() Function in Presto (`#301 <https://github.com/reata/sqllineage/issues/301>`_)
+
+Bugfix
+-------------
+* Column lineage lost when UPDATE/MERGE SET value is an expression (`#880 <https://github.com/reata/sqllineage/issues/880>`_)
+* Snowflake stage path in FROM clause is reported as a table, and lost in COPY INTO with a transformation subquery (`#871 <https://github.com/reata/sqllineage/issues/871>`_)
+* Column lineage for UNION [ALL] BY NAME matches columns by position instead of by name (`#862 <https://github.com/reata/sqllineage/issues/862>`_)
+* Getting column lineage from subquery with column name specified (`#638 <https://github.com/reata/sqllineage/issues/638>`_)
+* Field-level lineage loss with a scalar subquery (`#634 <https://github.com/reata/sqllineage/issues/634>`_)
+* SELECT * from CTE fails to resolve column lineage (`#630 <https://github.com/reata/sqllineage/issues/630>`_)
+* Incorrect source table recognition when two CTEs share the same query; SubQuery with Same Alias Visualized as Same Node (`#481 <https://github.com/reata/sqllineage/issues/481>`_, `#379 <https://github.com/reata/sqllineage/issues/379>`_)
+
 v1.5.9
 ======
 :Date: September 5, 2026
