@@ -763,6 +763,8 @@ def extract_source_columns(segment: BaseSegment) -> list[ColumnQualifierTuple]:
             # the bracketed could be in function_contents or over_clause in case of
             # window function
             col_list += _extract_columns_from_parenthesis(bracketed)
+        if over_clause := segment.get_child("over_clause"):
+            col_list += _extract_columns_from_named_window(over_clause)
     elif lambda_parts := _split_lambda(segment):
         # the parameters of a lambda are not columns, only the rest of its body is
         parameters, body = lambda_parts
@@ -885,13 +887,58 @@ def _extract_columns_from_subquery(
     return source_columns
 
 
+def _extract_columns_from_named_window(
+    over_clause: BaseSegment,
+) -> list[ColumnQualifierTuple]:
+    """
+    For "OVER w" or "OVER (w ORDER BY col1)", return the columns in the definition of w
+    in the WINDOW clause of the same query. That definition can also start with the name
+    of another window.
+    """
+    parent = over_clause.get_parent()
+    while parent is not None and parent[0].type != "select_statement":
+        parent = parent[0].get_parent()
+    if parent is None or not (named_window := parent[0].get_child("named_window")):
+        return []
+    windows = {
+        escape_identifier_name(name.raw).lower(): window
+        for window in named_window.get_children("named_window_expression")
+        if (name := window.get_child("identifier"))
+    }
+    col_list = []
+    # "OVER w" has the name in over_clause, other references have it in the brackets
+    reference = over_clause.get_child("identifier") or _find_base_window(over_clause)
+    while reference and (
+        window := windows.pop(escape_identifier_name(reference.raw).lower(), None)
+    ):
+        if bracketed := window.get_child("bracketed"):
+            col_list += _extract_columns_from_parenthesis(bracketed)
+        reference = _find_base_window(window)
+    return col_list
+
+
+def _find_base_window(segment: BaseSegment) -> BaseSegment | None:
+    if (bracketed := segment.get_child("bracketed")) and (
+        window_specification := bracketed.get_child("window_specification")
+    ):
+        return window_specification.get_child("identifier")
+    return None
+
+
 def _extract_columns_from_parenthesis(
     sub_segment: BaseSegment,
 ) -> list[ColumnQualifierTuple]:
     # windows function has an extra layer, get rid of it so that it can be handled as
     # regular functions
     if window_specification := sub_segment.get_child("window_specification"):
-        sub_segment = window_specification
+        # an identifier here is the name of another window, not a column
+        return _extract_columns_from_segments(
+            [
+                seg
+                for seg in list_child_segments(window_specification)
+                if seg.type != "identifier"
+            ]
+        )
     col, _ = extract_column_and_alias(sub_segment, False)
     return col if col else []
 
