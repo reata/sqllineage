@@ -19,6 +19,8 @@ from sqllineage.utils.helpers import escape_identifier_name
 NON_IDENTIFIER_OR_COLUMN_SEGMENT_TYPE = [
     "partitionby_clause",
     "orderby_clause",
+    # ORDER BY inside an aggregate, like STRING_AGG(col1, ',' ORDER BY col2)
+    "aggregate_order_by",
     "expression",
     "case_expression",
     "when_clause",
