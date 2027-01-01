@@ -17,6 +17,7 @@ from sqllineage.core.parser.sqlfluff.utils import (
     is_teradata_title_phrase,
     is_wildcard,
     list_child_segments,
+    list_select_clause_element_column_aliases,
 )
 from sqllineage.utils.entities import ColumnQualifierTuple
 from sqllineage.utils.helpers import escape_identifier_name
@@ -285,3 +286,24 @@ class SqlFluffColumn(Column):
         # Wildcard, Case, Function without alias (thus not recognized as an Identifier)
         source_columns = extract_source_columns(column)
         return Column(column.raw, source_columns=source_columns)
+
+    @staticmethod
+    def of_column_alias_list(column: BaseSegment) -> list[Column]:
+        """
+        Build the 'Column' objects of a generator function with a column alias list,
+        supported by hive and sparksql:
+            SELECT stack(2, 'a', col1, 'b', col2) AS (col3, col4)
+        Like the columns of a lateral view, every generated column reads all the source
+        columns of the function.
+        :param column: select_clause_element segment
+        :return: one 'Column' object per column alias, an empty list when the segment
+            has no column alias list
+        """
+        column_aliases = list_select_clause_element_column_aliases(column)
+        if not column_aliases:
+            return []
+        source_columns, _ = extract_column_and_alias(column)
+        return [
+            Column(column_alias, source_columns=source_columns, from_alias=True)
+            for column_alias in column_aliases
+        ]
